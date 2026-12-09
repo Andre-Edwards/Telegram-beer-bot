@@ -74,7 +74,12 @@ def main():
     for name, handler in [("start",start),("help",start),("beer",beer),("stats",stats),("undo",undo)]:
         app.add_handler(CommandHandler(name,handler))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND,natural))
-    app.run_polling(allowed_updates=["message"])
+    if os.getenv("RENDER_EXTERNAL_URL"):
+        app.run_webhook(listen="0.0.0.0", port=int(os.getenv("PORT", "10000")),
+                        url_path="telegram", webhook_url=os.environ["RENDER_EXTERNAL_URL"] + "/telegram",
+                        secret_token=os.environ["WEBHOOK_SECRET"], allowed_updates=["message"])
+    else:
+        app.run_polling(allowed_updates=["message"])
 
 if __name__ == "__main__":
     main()

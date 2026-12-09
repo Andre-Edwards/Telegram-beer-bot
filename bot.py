@@ -26,6 +26,84 @@ def init():
             created_at TIMESTAMPTZ DEFAULT now(),
             PRIMARY KEY(chat_id,message_id))""")
 
+def init_group():
+    with db() as conn:
+        conn.execute("""CREATE TABLE IF NOT EXISTS group_dashboard (
+            chat_id BIGINT PRIMARY KEY, pinned_id BIGINT, scale INTEGER NOT NULL DEFAULT 1000)""")
+
+async def is_admin(update, context):
+    if update.effective_chat.type not in ("group","supergroup"):
+        return False
+    member = await context.bot.get_chat_member(update.effective_chat.id, update.effective_user.id)
+    return member.status in ("administrator","creator")
+
+async def refresh_dashboard(chat_id, bot, create=False):
+    with db() as conn:
+        cfg = conn.execute("SELECT pinned_id,scale FROM group_dashboard WHERE chat_id=%s",(chat_id,)).fetchone()
+        if not cfg:
+            return
+        row = conn.execute("""SELECT COALESCE(SUM(quantity),0),COUNT(DISTINCT user_id)
+            FROM logs WHERE chat_id=%s AND created_at >= date_trunc('month',now())""",(chat_id,)).fetchone()
+    total, people = row
+    pinned, scale = cfg
+    filled = min(10, int(total*10/scale))
+    bar = "■"*filled+"□"*(10-filled)
+    body = (f"🍺 <b>COUNTBEER SOCIAL</b>\n━━━━━━━━━━━━━━\n"
+            f"Monthly group diary · UTC\n\nRecorded beers: <b>{total}</b>\n"
+            f"{bar}\nChart scale: {scale} · not a drinking target\n"
+            f"Participants: {people}\n\n<i>Updates automatically after diary changes.</i>")
+    from telegram.error import BadRequest
+    if pinned:
+        try:
+            await bot.edit_message_text(body,chat_id=chat_id,message_id=pinned,parse_mode="HTML")
+            if create:
+                await bot.pin_chat_message(chat_id,pinned,disable_notification=True)
+            return
+        except BadRequest as e:
+            if "message is not modified" in str(e).lower():
+                if create:
+                    await bot.pin_chat_message(chat_id,pinned,disable_notification=True)
+                return
+            if not create:
+                return
+    if create:
+        msg = await bot.send_message(chat_id,body,parse_mode="HTML")
+        with db() as conn:
+            conn.execute("UPDATE group_dashboard SET pinned_id=%s WHERE chat_id=%s",(msg.message_id,chat_id))
+        await bot.pin_chat_message(chat_id,msg.message_id,disable_notification=True)
+
+async def safe_refresh(chat_id,bot):
+    try:
+        await refresh_dashboard(chat_id,bot)
+    except Exception:
+        pass
+
+async def dashboard(update,context):
+    if not await is_admin(update,context):
+        await update.effective_message.reply_text("Group administrators only.")
+        return
+    cid=update.effective_chat.id
+    with db() as conn:
+        conn.execute("INSERT INTO group_dashboard(chat_id) VALUES (%s) ON CONFLICT DO NOTHING",(cid,))
+    try:
+        await refresh_dashboard(cid,context.bot,create=True)
+    except Exception:
+        await update.effective_message.reply_text("Unable to pin dashboard. Check my group administrator permissions.")
+
+async def setscale(update,context):
+    if not await is_admin(update,context):
+        await update.effective_message.reply_text("Group administrators only.")
+        return
+    if len(context.args)!=1 or not re.fullmatch(r"[0-9]{1,7}",context.args[0]) or int(context.args[0])<1:
+        await update.effective_message.reply_text("Usage: /setscale 1000")
+        return
+    cid=update.effective_chat.id
+    with db() as conn:
+        conn.execute("""INSERT INTO group_dashboard(chat_id,scale) VALUES (%s,%s)
+            ON CONFLICT(chat_id) DO UPDATE SET scale=EXCLUDED.scale""",(cid,int(context.args[0])))
+    await update.effective_message.reply_text("Chart scale saved. Use /dashboard to pin.")
+    await safe_refresh(cid,context.bot)
+
 def menu():
     rows = [["📊 My stats", "📝 How to log"], ["↩️ Undo last", "📷 Photo help"]]
     if os.getenv("RENDER_EXTERNAL_URL"):
@@ -65,6 +143,8 @@ async def record(update, quantity):
             (msg.chat_id,msg.message_id,user.id,user.full_name,quantity))
         added = result.rowcount
     await msg.reply_text(f"✓ <b>Entry saved</b>\nRecorded: {quantity} beer(s).\nUse /undo to correct this entry." if added else "ℹ️ This entry is already saved.", parse_mode="HTML")
+    if added:
+        await safe_refresh(msg.chat_id, msg.get_bot())
 
 async def beer(update, context):
     if len(context.args) != 1 or not re.fullmatch(r"[0-9]{1,3}", context.args[0]):
@@ -134,6 +214,8 @@ async def adminremove(update, context):
         result = conn.execute("DELETE FROM logs WHERE chat_id=%s AND message_id=%s", (msg.chat_id,msg.reply_to_message.message_id))
         removed = result.rowcount
     await msg.reply_text("Entry removed." if removed else "No matching entry.")
+    if removed:
+        await safe_refresh(msg.chat_id,context.bot)
 
 async def stats(update, context):
     with db() as conn:
@@ -154,6 +236,8 @@ async def undo(update, context):
             (update.effective_chat.id,update.effective_user.id))
         removed = result.rowcount
     await update.effective_message.reply_text("Latest entry removed." if removed else "No entries to remove.")
+    if removed:
+        await safe_refresh(update.effective_chat.id,context.bot)
 
 def verified_user(raw):
     pairs = dict(parse_qsl(raw, keep_blank_values=True))
@@ -214,8 +298,9 @@ async def serve(app):
 
 def main():
     init()
+    init_group()
     app = Application.builder().token(os.environ["TELEGRAM_BOT_TOKEN"]).post_init(post_init).build()
-    for name, handler in [("start",start),("help",start),("beer",beer),("stats",stats),("undo",undo),("groupstats",groupstats),("remove",adminremove)]:
+    for name, handler in [("start",start),("help",start),("beer",beer),("stats",stats),("undo",undo),("groupstats",groupstats),("remove",adminremove),("dashboard",dashboard),("setup",dashboard),("refresh",dashboard),("setscale",setscale)]:
         app.add_handler(CommandHandler(name,handler))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND,natural))
     app.add_handler(MessageHandler(filters.PHOTO,photo))

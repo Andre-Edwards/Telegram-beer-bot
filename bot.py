@@ -1,11 +1,17 @@
 import os
 import hashlib
+import hmac
+import time
+from urllib.parse import parse_qsl
+from pathlib import Path
+import tornado.web
+import tornado.httpserver
 import re
 import base64
 import json
 import httpx
 import psycopg
-from telegram import Update, ReplyKeyboardMarkup, BotCommand
+from telegram import Update, ReplyKeyboardMarkup, BotCommand, KeyboardButton, WebAppInfo
 from telegram.ext import Application, CommandHandler, MessageHandler, ContextTypes, filters
 
 def db():
@@ -20,7 +26,11 @@ def init():
             created_at TIMESTAMPTZ DEFAULT now(),
             PRIMARY KEY(chat_id,message_id))""")
 
-MENU = ReplyKeyboardMarkup([["📊 My stats", "📝 How to log"], ["↩️ Undo last", "📷 Photo help"]], resize_keyboard=True, is_persistent=True)
+def menu():
+    rows = [["📊 My stats", "📝 How to log"], ["↩️ Undo last", "📷 Photo help"]]
+    if os.getenv("RENDER_EXTERNAL_URL"):
+        rows.insert(0, [KeyboardButton("Open dashboard", web_app=WebAppInfo(os.environ["RENDER_EXTERNAL_URL"]+"/app"))])
+    return ReplyKeyboardMarkup(rows, resize_keyboard=True, is_persistent=True)
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.effective_message.reply_text(
@@ -30,7 +40,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "📊 <b>Review</b> — see your personal history\n"
         "📷 <b>Scan</b> — send a photo with /scan\n\n"
         "Keep an accurate record, at your own pace.",
-        parse_mode="HTML", reply_markup=MENU if update.effective_chat.type == "private" else None)
+        parse_mode="HTML", reply_markup=menu() if update.effective_chat.type == "private" else None)
 
 async def post_init(app):
     await app.bot.set_my_commands([
@@ -145,6 +155,63 @@ async def undo(update, context):
         removed = result.rowcount
     await update.effective_message.reply_text("Latest entry removed." if removed else "No entries to remove.")
 
+def verified_user(raw):
+    pairs = dict(parse_qsl(raw, keep_blank_values=True))
+    supplied = pairs.pop("hash", "")
+    check = "\n".join(k+"="+v for k,v in sorted(pairs.items()))
+    secret = hmac.new(b"WebAppData", os.environ["TELEGRAM_BOT_TOKEN"].encode(), hashlib.sha256).digest()
+    if not hmac.compare_digest(hmac.new(secret,check.encode(),hashlib.sha256).hexdigest(), supplied):
+        raise ValueError("Invalid signature")
+    if abs(time.time()-int(pairs["auth_date"])) > 3600:
+        raise ValueError("Expired session")
+    return int(json.loads(pairs["user"])["id"])
+
+class Dashboard(tornado.web.RequestHandler):
+    def get(self):
+        self.set_header("Content-Type","text/html; charset=utf-8")
+        self.finish(Path(__file__).with_name("miniapp.html").read_text(encoding="utf-8"))
+
+class DiaryData(tornado.web.RequestHandler):
+    def post(self):
+        try:
+            uid = verified_user(json.loads(self.request.body)["initData"])
+        except Exception:
+            self.set_status(401)
+            self.finish({"error":"Open the dashboard from Telegram again."})
+            return
+        with db() as conn:
+            totals = conn.execute("""SELECT COALESCE(SUM(quantity) FILTER (WHERE created_at >= now()-interval '24 hours'),0),
+                COALESCE(SUM(quantity),0) FROM logs WHERE user_id=%s AND chat_id=%s""",(uid,uid)).fetchone()
+            daily = conn.execute("""SELECT d::date::text, COALESCE(SUM(l.quantity),0)
+                FROM generate_series(current_date-6,current_date,interval '1 day') d
+                LEFT JOIN logs l ON l.user_id=%s AND l.chat_id=%s AND l.created_at::date=d::date
+                GROUP BY d ORDER BY d""",(uid,uid)).fetchall()
+        self.finish({"today":totals[0],"total":totals[1],"days":[{"date":d,"count":n} for d,n in daily]})
+
+async def serve(app):
+    import asyncio
+    secret = hashlib.sha256(os.environ["WEBHOOK_SECRET"].encode()).hexdigest()
+    class Hook(tornado.web.RequestHandler):
+        async def post(self):
+            if not hmac.compare_digest(self.request.headers.get("X-Telegram-Bot-Api-Secret-Token",""),secret):
+                self.set_status(403)
+                return
+            await app.update_queue.put(Update.de_json(json.loads(self.request.body),app.bot))
+            self.finish("ok")
+    class Health(tornado.web.RequestHandler):
+        def get(self):
+            self.finish("ok")
+    async with app:
+        await post_init(app)
+        server = tornado.web.Application([(r"/",Health),(r"/app",Dashboard),(r"/api/diary",DiaryData),(r"/telegram",Hook)])
+        server.listen(int(os.getenv("PORT","10000")),address="0.0.0.0")
+        await app.start()
+        try:
+            await app.bot.set_webhook(os.environ["RENDER_EXTERNAL_URL"]+"/telegram",secret_token=secret,allowed_updates=["message"])
+            await asyncio.Event().wait()
+        finally:
+            await app.stop()
+
 def main():
     init()
     app = Application.builder().token(os.environ["TELEGRAM_BOT_TOKEN"]).post_init(post_init).build()
@@ -153,9 +220,8 @@ def main():
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND,natural))
     app.add_handler(MessageHandler(filters.PHOTO,photo))
     if os.getenv("RENDER_EXTERNAL_URL"):
-        app.run_webhook(listen="0.0.0.0", port=int(os.getenv("PORT", "10000")),
-                        url_path="telegram", webhook_url=os.environ["RENDER_EXTERNAL_URL"] + "/telegram",
-                        secret_token=hashlib.sha256(os.environ["WEBHOOK_SECRET"].encode("utf-8")).hexdigest(), allowed_updates=["message"])
+        import asyncio
+        asyncio.run(serve(app))
     else:
         app.run_polling(allowed_updates=["message"])
 

@@ -1,4 +1,5 @@
 import os
+import hashlib
 import re
 import base64
 import json
@@ -131,7 +132,7 @@ def main():
     if os.getenv("RENDER_EXTERNAL_URL"):
         app.run_webhook(listen="0.0.0.0", port=int(os.getenv("PORT", "10000")),
                         url_path="telegram", webhook_url=os.environ["RENDER_EXTERNAL_URL"] + "/telegram",
-                        secret_token=os.environ["WEBHOOK_SECRET"], allowed_updates=["message"])
+                        secret_token=hashlib.sha256(os.environ["WEBHOOK_SECRET"].encode("utf-8")).hexdigest(), allowed_updates=["message"])
     else:
         app.run_polling(allowed_updates=["message"])
 

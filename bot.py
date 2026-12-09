@@ -1,4 +1,6 @@
 import os
+import io
+from PIL import Image, ImageDraw, ImageFont
 import hashlib
 import hmac
 import time
@@ -11,7 +13,7 @@ import base64
 import json
 import httpx
 import psycopg
-from telegram import Update, ReplyKeyboardMarkup, BotCommand, KeyboardButton, WebAppInfo
+from telegram import InputMediaPhoto, InlineKeyboardMarkup, InlineKeyboardButton, Update, ReplyKeyboardMarkup, BotCommand, KeyboardButton, WebAppInfo
 from telegram.ext import Application, CommandHandler, MessageHandler, ContextTypes, filters
 
 def db():
@@ -37,6 +39,38 @@ async def is_admin(update, context):
     member = await context.bot.get_chat_member(update.effective_chat.id, update.effective_user.id)
     return member.status in ("administrator","creator")
 
+def group_card(total, people, entries, scale):
+    im = Image.new("RGB",(900,620),"#101416")
+    d = ImageDraw.Draw(im)
+    def font(size):
+        return ImageFont.load_default(size=size)
+    amber="#efa83d"
+    d.rounded_rectangle((24,24,876,596),radius=32,fill="#191f22",outline="#59452d",width=2)
+    d.rounded_rectangle((58,56,116,118),radius=9,fill=amber)
+    d.arc((104,68,143,107),270,90,fill=amber,width=8)
+    d.rounded_rectangle((53,49,121,72),radius=10,fill="#fff0cf")
+    for x in (72,84,96,108):
+        d.line((x,80,x,106),fill="#332619",width=3)
+    d.text((155,53),"COUNTBEER",font=font(42),fill=amber)
+    d.text((157,103),"S O C I A L   /   GROUP DIARY",font=font(20),fill="#c9bba4")
+    d.line((58,151,842,151),fill="#59452d",width=2)
+    d.text((60,179),"MONTHLY RECORDED BEERS  /  UTC",font=font(24),fill="#c9bba4")
+    d.text((60,222),str(total),font=font(92),fill=amber)
+    d.rounded_rectangle((60,348,840,369),radius=10,fill="#34383b")
+    width=int(780*min(1,total/scale))
+    if width:
+        d.rounded_rectangle((60,348,60+width,369),radius=min(10,width//2),fill=amber)
+    d.text((60,388),f"Chart scale: {scale:,}  |  Reporting only",font=font(22),fill="#c9bba4")
+    for x,label,value in [(60,"PARTICIPANTS",people),(465,"ENTRIES THIS WEEK",entries)]:
+        d.rounded_rectangle((x,445,x+375,554),radius=16,fill="#252b2e")
+        d.text((x+18,460),label,font=font(20),fill="#c9bba4")
+        d.text((x+18,490),str(value),font=font(36),fill="#fff0cf")
+    out=io.BytesIO()
+    im.save(out,format="PNG")
+    out.seek(0)
+    out.name="countbeer.png"
+    return out
+
 async def refresh_dashboard(chat_id, bot, create=False):
     with db() as conn:
         cfg = conn.execute("SELECT pinned_id,scale FROM group_dashboard WHERE chat_id=%s",(chat_id,)).fetchone()
@@ -44,33 +78,33 @@ async def refresh_dashboard(chat_id, bot, create=False):
             return
         row = conn.execute("""SELECT COALESCE(SUM(quantity),0),COUNT(DISTINCT user_id)
             FROM logs WHERE chat_id=%s AND created_at >= date_trunc('month',now())""",(chat_id,)).fetchone()
+        entries = conn.execute("SELECT COUNT(*) FROM logs WHERE chat_id=%s AND created_at >= now()-interval '7 days'",(chat_id,)).fetchone()[0]
     total, people = row
     pinned, scale = cfg
-    filled = min(10, int(total*10/scale))
-    bar = "■"*filled+"□"*(10-filled)
-    body = (f"🍺 <b>COUNTBEER SOCIAL</b>\n━━━━━━━━━━━━━━\n"
-            f"Monthly group diary · UTC\n\nRecorded beers: <b>{total}</b>\n"
-            f"{bar}\nChart scale: {scale} · not a drinking target\n"
-            f"Participants: {people}\n\n<i>Updates automatically after diary changes.</i>")
+    body = f"Monthly group diary: {total} recorded beers, {people} participants. Chart scale {scale}. Automatically updated."
+    keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("Open personal diary",url="https://t.me/Countbeerbot?start=dashboard")]])
     from telegram.error import BadRequest
     if pinned:
         try:
-            await bot.edit_message_text(body,chat_id=chat_id,message_id=pinned,parse_mode="HTML")
+            await bot.edit_message_media(chat_id=chat_id,message_id=pinned,media=InputMediaPhoto(group_card(total,people,entries,scale),caption=body),reply_markup=keyboard)
             if create:
                 await bot.pin_chat_message(chat_id,pinned,disable_notification=True)
             return
         except BadRequest as e:
             if "message is not modified" in str(e).lower():
-                if create:
-                    await bot.pin_chat_message(chat_id,pinned,disable_notification=True)
                 return
             if not create:
                 return
     if create:
-        msg = await bot.send_message(chat_id,body,parse_mode="HTML")
+        msg = await bot.send_photo(chat_id,group_card(total,people,entries,scale),caption=body,reply_markup=keyboard)
+        await bot.pin_chat_message(chat_id,msg.message_id,disable_notification=True)
         with db() as conn:
             conn.execute("UPDATE group_dashboard SET pinned_id=%s WHERE chat_id=%s",(msg.message_id,chat_id))
-        await bot.pin_chat_message(chat_id,msg.message_id,disable_notification=True)
+        if pinned:
+            try:
+                await bot.unpin_chat_message(chat_id,pinned)
+            except BadRequest:
+                pass
 
 async def safe_refresh(chat_id,bot):
     try:

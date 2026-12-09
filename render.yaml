@@ -1,21 +1,22 @@
 services:
-  - type: worker
+  - type: web
     name: telegram-beer-bot
     runtime: python
-    plan: starter
+    plan: free
     region: singapore
     buildCommand: pip install -r requirements.txt
     startCommand: python bot.py
     envVars:
       - key: TELEGRAM_BOT_TOKEN
         sync: false
+      - key: WEBHOOK_SECRET
+        generateValue: true
       - key: DATABASE_URL
         fromDatabase:
           name: beer-diary-db
           property: connectionString
 databases:
   - name: beer-diary-db
-    plan: basic-256mb
+    plan: free
     region: singapore
-    diskSizeGB: 1
     ipAllowList: []

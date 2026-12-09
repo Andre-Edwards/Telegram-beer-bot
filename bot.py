@@ -5,7 +5,7 @@ import base64
 import json
 import httpx
 import psycopg
-from telegram import Update
+from telegram import Update, ReplyKeyboardMarkup, BotCommand
 from telegram.ext import Application, CommandHandler, MessageHandler, ContextTypes, filters
 
 def db():
@@ -20,11 +20,26 @@ def init():
             created_at TIMESTAMPTZ DEFAULT now(),
             PRIMARY KEY(chat_id,message_id))""")
 
+MENU = ReplyKeyboardMarkup([["📊 My stats", "📝 How to log"], ["↩️ Undo last", "📷 Photo help"]], resize_keyboard=True, is_persistent=True)
+
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.effective_message.reply_text(
-        "Beer diary: log a beer with /beer 1 or '1 beer'. "
-        "Use /stats for your totals and /undo to remove your latest entry. "
-        "Only log actual consumption; there is no drinking target.")
+        "🍺 <b>COUNTBEER</b>\n<i>Your personal beer diary.</i>\n"
+        "━━━━━━━━━━━━━━\n\n"
+        "📝 <b>Log</b> — type '1 beer' or /beer 1\n"
+        "📊 <b>Review</b> — see your personal history\n"
+        "📷 <b>Scan</b> — send a photo with /scan\n\n"
+        "Keep an accurate record, at your own pace.",
+        parse_mode="HTML", reply_markup=MENU if update.effective_chat.type == "private" else None)
+
+async def post_init(app):
+    await app.bot.set_my_commands([
+        BotCommand("start","Open your diary"),
+        BotCommand("beer","Record a quantity"),
+        BotCommand("stats","View personal statistics"),
+        BotCommand("undo","Remove your last entry"),
+        BotCommand("groupstats","View group activity"),
+        BotCommand("help","How to use CountBeer")])
 
 async def record(update, quantity):
     if not 1 <= quantity <= 100:
@@ -39,7 +54,7 @@ async def record(update, quantity):
             "INSERT INTO logs(chat_id,message_id,user_id,name,quantity) VALUES (%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING",
             (msg.chat_id,msg.message_id,user.id,user.full_name,quantity))
         added = result.rowcount
-    await msg.reply_text("Entry recorded." if added else "Already recorded.")
+    await msg.reply_text(f"✓ <b>Entry saved</b>\nRecorded: {quantity} beer(s).\nUse /undo to correct this entry." if added else "ℹ️ This entry is already saved.", parse_mode="HTML")
 
 async def beer(update, context):
     if len(context.args) != 1 or not re.fullmatch(r"[0-9]{1,3}", context.args[0]):
@@ -51,6 +66,14 @@ WORDS = {"a":1,"one":1,"two":2,"three":3,"four":4,"five":5,"six":6,"seven":7,"ei
 
 async def natural(update, context):
     msg = update.effective_message
+    if msg.text == "📊 My stats":
+        return await stats(update, context)
+    if msg.text == "↩️ Undo last":
+        return await undo(update, context)
+    if msg.text == "📝 How to log":
+        return await start(update, context)
+    if msg.text == "📷 Photo help":
+        return await msg.reply_text("📷 Send a photo with the caption /scan. Review the estimate before logging. Photo scanning requires an API key.")
     match = re.fullmatch(r"\s*(?:(?:i\s+)?(?:had|drank|finished)\s+)?([0-9]{1,3}|a|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:(?:angkor|anchor|cambodia|singha|chang|leo|heineken)\s+)?beers?[.!]?\s*", msg.text, re.I)
     if match:
         raw = match.group(1).lower()
@@ -111,7 +134,7 @@ async def stats(update, context):
             FROM logs WHERE chat_id=%s AND user_id=%s""",
             (update.effective_chat.id,update.effective_user.id)).fetchone()
     await update.effective_message.reply_text(
-        f"Your diary\nLast 24 hours: {row[0]}\nLast 7 days: {row[1]}\nLifetime: {row[2]}")
+        f"📊 <b>YOUR DIARY</b>\n━━━━━━━━━━━━━━\n\nLast 24 hours   <b>{row[0]}</b>\nLast 7 days      <b>{row[1]}</b>\nAll time              <b>{row[2]}</b>\n\n<i>Recorded beers in this chat.</i>", parse_mode="HTML")
 
 async def undo(update, context):
     with db() as conn:
@@ -124,7 +147,7 @@ async def undo(update, context):
 
 def main():
     init()
-    app = Application.builder().token(os.environ["TELEGRAM_BOT_TOKEN"]).build()
+    app = Application.builder().token(os.environ["TELEGRAM_BOT_TOKEN"]).post_init(post_init).build()
     for name, handler in [("start",start),("help",start),("beer",beer),("stats",stats),("undo",undo),("groupstats",groupstats),("remove",adminremove)]:
         app.add_handler(CommandHandler(name,handler))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND,natural))

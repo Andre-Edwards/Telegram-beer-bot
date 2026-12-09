@@ -1,2 +1,4 @@
 python-telegram-bot[webhooks]>=21,<23
 psycopg[binary]>=3.2,<4
+
+Pillow>=11,<13

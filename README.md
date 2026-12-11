@@ -67,3 +67,13 @@ Tap **Download images** or use `/exportphotos` for all archived images in the cu
 Archiving starts when this feature is deployed; the bot cannot recover earlier chat history, so resend old images to include them. Files remain on Telegram, with durable references in PostgreSQL, and are downloaded on demand. Missing or oversized files are listed in the ZIP index rather than silently omitted. The bot exports the largest Telegram photo version it received; send an image as a file to preserve its original quality. The hosted Telegram Bot API currently limits downloads to 20 MB per file; ZIP parts stay below its 50 MB upload limit ([Telegram file limits](https://core.telegram.org/bots/api#sending-files)).
 
 Startup migrates the diary key to `(chat_id, message_id, user_id)` and preserves existing session links. This allows multiple people in one entry. Recording receipts prevent replaying a completed photo or message from re-adding counts after undo. Integration tests also recreate an isolated `photo_test` schema.
+
+## Repeat photo counts and organised exports
+
+The photo prompt is now “How many? Reply with a number or @sam 2 @me 1.” Its **Use previous** button repeats the clicking member's most recent remaining photo counts in the same chat, before the current photo. It reuses the same people and quantities, rechecks membership, and records the new photo only once. Someone else's last entry is never reused. If no earlier photo counts exist, the bot asks for counts.
+
+Download buttons remain on diaries and session dashboards, not on photo prompts. ZIPs organise images into session folders: **teams** for team battles, **people** for individual/versus sessions, and **uploaders** when no recorded people are available. If an uploader belongs to a battle team, the fallback uses that team. A photo attributed to several people or teams appears in each relevant folder; the JSON index includes the attribution and identifies uploader fallbacks. Undo/corrections are reflected at export time.
+
+## Automatic message cleanup
+
+Temporary bot text replies and confirmations disappear after about 30 seconds. Photo buttons remain until the photo is recorded or skipped, then their prompts disappear after 30 seconds. Completed team-name/target prompts are cleaned up too. Active menus, diary/session image cards, ZIP downloads, and users' photos and messages remain. Pending deletions are stored in PostgreSQL and resume after restarts; Telegram permission or connectivity limits can delay or prevent deletion. Cleanup tests use an isolated `cleanup_test` schema.

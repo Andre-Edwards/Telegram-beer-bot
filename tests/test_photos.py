@@ -112,6 +112,7 @@ class PhotoFlows(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(conn.execute('SELECT count(*) FROM diary_images').fetchone()[0],2)
             self.assertEqual(photos.source_message(conn,-100,21),20)
             self.assertEqual(photos.source_message(conn,-100,22),20)
+            self.assertEqual(conn.execute('SELECT message_id FROM bot_message_cleanup').fetchall(),[(1020,)])
         # A later number button cannot count this album again.
         ev=event(message(mid=1020)); ev.callback_query=NS(data='photo:1:2',answer=AsyncMock(),message=ev.effective_message)
         await photos.callback(ev,self.ctx,self.db,self.refresh)
@@ -161,6 +162,47 @@ class PhotoFlows(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([x['message_id'] for x in indexes],[20,21,22])
         self.assertIn('error',indexes[-1])
         self.assertNotIn('file-23',[c.args[0] for c in self.ctx.bot.get_file.call_args_list])
+
+    async def test_previous_counts_are_personal_scoped_and_idempotent(self):
+        first=event(message(mid=20,caption='@sam 2 @me 1'))
+        await photos.receive(first,self.ctx,self.db,self.refresh)
+        await photos.receive(event(message(mid=21)),self.ctx,self.db,self.refresh)
+        ev=event(message(mid=1021)); ev.callback_query=NS(data='photo:2:previous',answer=AsyncMock(),message=ev.effective_message)
+        await photos.callback(ev,self.ctx,self.db,self.refresh)
+        await photos.callback(ev,self.ctx,self.db,self.refresh)
+        self.assertEqual([r for r in self.rows() if r[0]==21],[(21,1,1,1),(21,2,2,1)])
+        await photos.receive(event(message(mid=22)),self.ctx,self.db,self.refresh)
+        ev=event(message(mid=1022),user(2,'Sam','sam'));ev.callback_query=NS(data='photo:3:previous',answer=AsyncMock(),message=ev.effective_message)
+        await photos.callback(ev,self.ctx,self.db,self.refresh)
+        self.assertFalse(any(r[0]==22 for r in self.rows()))
+        with self.db() as conn:
+            self.assertEqual(conn.execute('SELECT status FROM photo_batches WHERE id=3').fetchone()[0],'pending')
+
+    async def test_attribution_teams_people_fallback_and_safe_paths(self):
+        await photos.receive(event(message(mid=20,caption='@sam 2 @me 1')),self.ctx,self.db,self.refresh)
+        with self.db() as conn:
+            conn.execute("UPDATE beer_sessions SET mode='battle',team_a='../Amber/Team',team_b='Stout' WHERE id=1")
+            groups=photos.attribution(conn,-100,20,1,1)
+            self.assertEqual({g['label'] for g in groups},{'../Amber/Team','Stout'})
+            self.assertTrue(all(g['kind']=='teams' and '..' not in g['folder'] for g in groups))
+            conn.execute("UPDATE beer_sessions SET mode='race' WHERE id=1")
+            groups=photos.attribution(conn,-100,20,1,1)
+            self.assertEqual({g['label'] for g in groups},{'Sam','Andre'})
+            self.assertTrue(all(g['kind']=='people' for g in groups))
+            conn.execute('DELETE FROM logs WHERE message_id=20')
+            groups=photos.attribution(conn,-100,20,1,1)
+            self.assertEqual(len(groups),1)
+            self.assertEqual(groups[0]['basis'],'uploader')
+            self.assertEqual(groups[0]['label'],'Andre')
+
+    async def test_short_prompt_replaces_download_with_previous(self):
+        ev=event(message(mid=20))
+        await photos.receive(ev,self.ctx,self.db,self.refresh)
+        args=ev.effective_message.reply_text.call_args
+        self.assertLess(len(args.args[0]),80)
+        buttons=[b for row in args.kwargs['reply_markup'].inline_keyboard for b in row]
+        self.assertIn('Use previous',[b.text for b in buttons])
+        self.assertFalse(any(b.callback_data.startswith('images:') for b in buttons))
 
     async def test_private_chat_cannot_log_for_other_people(self):
         ev=event(message('@sam 2',chat=1));ev.effective_chat.type='private'

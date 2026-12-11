@@ -5,19 +5,21 @@ import re
 import tempfile
 import zipfile
 from pathlib import Path
-from telegram import InlineKeyboardButton as Button, InlineKeyboardMarkup, ForceReply
+from telegram import InlineKeyboardButton as Button, InlineKeyboardMarkup, ForceReply, User
 from telegram.error import TelegramError
 import group_sessions
+import message_cleanup
 
 HELP = ('Send a photo or album, then reply with a number for yourself, or '
         '@sam 2 @me 1 to split the counts. Any member can record for others. '
-        '@me always means the person sending the counts. Use Download images for a ZIP.')
+        '@me means you. Use previous repeats your last photo counts in this chat.')
 EXPORT_LIMIT = 45 * 1024 * 1024
 DOWNLOAD_LIMIT = 20 * 1024 * 1024
 EXTENSIONS = {'image/jpeg':'.jpg','image/png':'.png','image/webp':'.webp'}
 
 
 def init(conn):
+    message_cleanup.init(conn)
     conn.execute('''CREATE TABLE IF NOT EXISTS diary_people (
         chat_id BIGINT, user_id BIGINT, username TEXT, name TEXT NOT NULL,
         PRIMARY KEY(chat_id,user_id));
@@ -137,7 +139,13 @@ def save_counts(conn, chat, source, actor, counts, batch=None):
         group_sessions.attach_entry(conn,chat,source,uid)
     if batch is not None:
         conn.execute("UPDATE photo_batches SET status='logged' WHERE id=%s",(batch,))
+        finish_prompts(conn,chat,batch)
     return True
+
+
+def finish_prompts(conn, chat, batch):
+    rows=conn.execute('SELECT message_id FROM photo_prompts WHERE chat_id=%s AND batch_id=%s',(chat,batch)).fetchall()
+    message_cleanup.schedule(conn,chat,[row[0] for row in rows])
 
 
 def source_message(conn, chat, message_id):
@@ -173,7 +181,7 @@ async def log(update, context, db, refresh, parts, mentioned, batch=None):
         await msg.reply_text('This photo or message has already been handled. Use /undo for your own count or ask an admin to /remove the original photo entry.')
         return
     summary='\n'.join(f'{name[:80]}: +{count}' for uid,name,count in counts)
-    await msg.reply_text(f'Recorded by {update.effective_user.full_name}:\n{summary}\nEach person can /undo their own count. Photos remain available for export.')
+    await msg.reply_text(f'Recorded by {update.effective_user.full_name}:\n{summary}\n/undo to correct your count.')
     await refresh(chat,context.bot)
 
 
@@ -181,7 +189,7 @@ def photo_buttons(batch):
     return InlineKeyboardMarkup([
         [Button(f'@me +{n}',callback_data=f'photo:{batch}:{n}') for n in (1,2,3)],
         [Button('Other / tag people',callback_data=f'photo:{batch}:reply'),Button('Keep image only',callback_data=f'photo:{batch}:skip')],
-        [Button('Download images',callback_data='images:all')]])
+        [Button('Use previous',callback_data=f'photo:{batch}:previous')]])
 
 
 async def receive(update, context, db, refresh):
@@ -205,7 +213,7 @@ async def receive(update, context, db, refresh):
             (batch,chat,msg.message_id,update.effective_user.id,file.file_id,extension,msg.date))
     if not fresh:
         return  # One count prompt per album, but every image is archived.
-    prompt=await msg.reply_text('How many beers should I record for this photo/album?\n'+HELP,reply_markup=photo_buttons(batch))
+    prompt=await msg.reply_text('How many? Reply with a number or @sam 2 @me 1.',reply_markup=photo_buttons(batch))
     with db() as conn:
         conn.execute('INSERT INTO photo_prompts VALUES(%s,%s,%s) ON CONFLICT DO NOTHING',(chat,prompt.message_id,batch))
     try:
@@ -254,7 +262,23 @@ async def callback(update, context, db, refresh):
     if action=='skip':
         with db() as conn:
             conn.execute("UPDATE photo_batches SET status='skipped' WHERE id=%s AND chat_id=%s AND status='pending'",(batch,chat))
+            finish_prompts(conn,chat,batch)
         await q.message.reply_text('Image saved for export; no beers recorded.')
+    elif action=='previous':
+        with db() as conn:
+            rows=conn.execute('''SELECT l.user_id,l.name,l.quantity FROM logs l
+                JOIN photo_batches b ON b.chat_id=l.chat_id AND b.source_message=l.message_id
+                WHERE b.id=(SELECT max(p.id) FROM photo_batches p JOIN logs previous
+                    ON previous.chat_id=p.chat_id AND previous.message_id=p.source_message
+                    WHERE p.chat_id=%s AND p.id<%s AND p.status='logged' AND previous.recorded_by=%s)
+                AND l.recorded_by=%s ORDER BY l.user_id''',
+                (chat,batch,update.effective_user.id,update.effective_user.id)).fetchall()
+        if not rows:
+            await q.message.reply_text('No previous photo counts for you here yet. Enter counts first.')
+            return
+        parts=[('me' if uid==update.effective_user.id else f'uid{uid}',count) for uid,name,count in rows]
+        mentioned={f'uid{uid}':User(uid,name,False) for uid,name,count in rows if uid!=update.effective_user.id}
+        await log(update,context,db,refresh,parts,mentioned,batch)
     elif action=='reply':
         prompt=await q.message.reply_text(
             f'<a href="tg://user?id={update.effective_user.id}">Your counts</a>: reply with 2, or @sam 2 @me 1.',
@@ -263,6 +287,34 @@ async def callback(update, context, db, refresh):
             conn.execute('INSERT INTO photo_prompts VALUES(%s,%s,%s) ON CONFLICT DO NOTHING',(chat,prompt.message_id,batch))
     else:
         await log(update,context,db,refresh,[('me',int(action))],{},batch)
+
+
+def attribution(conn, chat, source, uploader, session):
+    """Attribute to recorded people, then their session teams; fall back to uploader."""
+    people=conn.execute('SELECT user_id,name FROM logs WHERE chat_id=%s AND message_id=%s ORDER BY user_id',
+                        (chat,source)).fetchall()
+    fallback=not people
+    if fallback:
+        row=conn.execute('SELECT name FROM diary_people WHERE chat_id=%s AND user_id=%s',(chat,uploader)).fetchone()
+        people=[(uploader,row[0] if row else f'User {uploader}')]
+    mode=conn.execute('SELECT mode,team_a,team_b FROM beer_sessions WHERE id=%s AND chat_id=%s',
+                      (session,chat)).fetchone() if session else None
+    groups={}
+    prefix=f'session-{session}/' if session else ''
+    for uid,name in people:
+        team=conn.execute('SELECT team FROM beer_session_members WHERE session_id=%s AND user_id=%s',
+                          (session,uid)).fetchone() if mode and mode[0]=='battle' else None
+        if team:
+            label=mode[team[0]+1]
+            kind,identity='teams',str(team[0])
+        else:
+            label=name
+            kind,identity=('uploaders' if fallback else 'people'),str(uid)
+        slug=re.sub(r'[^A-Za-z0-9_-]+','-',label).strip('-')[:40] or kind
+        folder=f'{prefix}{kind}/{slug}-{identity}'
+        group=groups.setdefault(folder,dict(folder=folder,label=label,kind=kind,user_ids=[],basis='uploader' if fallback else 'recorded_people'))
+        group['user_ids'].append(uid)
+    return list(groups.values())
 
 
 async def export(update, context, db, session=None):
@@ -304,7 +356,7 @@ async def _export(update, context, db, session=None):
                 archive.writestr('index.json',json.dumps(manifest,ensure_ascii=False,indent=2))
                 archive.close()
                 with archive_path.open('rb') as handle:
-                    await msg.reply_document(handle,filename=f'countbeer-images-{part:03}.zip',caption=f'Images · part {part}',write_timeout=120)
+                    await msg.reply_document(handle,filename=f"countbeer-{'session-'+str(session) if session else 'images'}-{part:03}.zip",caption=f'Images · part {part}',write_timeout=120)
                 part+=1
                 manifest=[]
                 archive=zipfile.ZipFile(archive_path,'w',compression=zipfile.ZIP_STORED)
@@ -320,6 +372,9 @@ async def _export(update, context, db, session=None):
                     for iid,mid,fid,ext,created,uploader,sid,source in rows:
                         cursor=iid
                         item={'message_id':mid,'uploaded_by':uploader,'date':created.isoformat(),'session_id':sid,'count_source_message':source}
+                        with db() as conn:
+                            groups=attribution(conn,chat,source,uploader,sid)
+                        item['attributions']=groups
                         try:
                             file=await context.bot.get_file(fid)
                             if file.file_size and file.file_size>DOWNLOAD_LIMIT:
@@ -334,15 +389,16 @@ async def _export(update, context, db, session=None):
                             if len(manifest)>=500:
                                 await send_part()
                             continue
-                        if archive.fp.tell()+len(payload)>EXPORT_LIMIT and manifest:
-                            await send_part()
                         filename=f"{created.strftime('%Y%m%d-%H%M%S')}_{mid}{ext}"
-                        archive.writestr(filename,payload)
-                        item['filename']=filename
-                        manifest.append(item)
+                        for group in groups:
+                            if archive.fp.tell()+len(payload)>EXPORT_LIMIT and manifest:
+                                await send_part()
+                            path=group['folder']+'/'+filename
+                            archive.writestr(path,payload)
+                            manifest.append(dict(item,filename=path,folder_attribution=group))
+                            if len(manifest)>=500:
+                                await send_part()
                         exported+=1
-                        if len(manifest)>=500:
-                            await send_part()
                 if manifest:
                     await send_part()
             finally:

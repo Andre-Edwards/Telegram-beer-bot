@@ -5,9 +5,11 @@ from telegram import InlineKeyboardButton as Button, InlineKeyboardMarkup, Force
 from telegram.error import BadRequest
 from psycopg.types.json import Jsonb
 import group_sessions
+import message_cleanup
 
 
 def init(conn):
+    message_cleanup.init(conn)
     conn.execute('''CREATE TABLE IF NOT EXISTS beer_session_drafts (
         chat_id BIGINT NOT NULL, user_id BIGINT NOT NULL, data JSONB NOT NULL,
         PRIMARY KEY(chat_id,user_id))''')
@@ -99,7 +101,11 @@ async def callback(update, context, db, is_admin):
         return
     await q.answer()
     step = d['step']
+    old_prompt=d.get('prompt')
     if action == 'cancel':
+        if old_prompt:
+            with db() as conn:
+                message_cleanup.schedule(conn,chat,[old_prompt])
         d['step']='cancelled'
         save(db,chat,user,d)
         await q.edit_message_text('Session setup cancelled.',reply_markup=InlineKeyboardMarkup([[Button('New session',callback_data='setup:new')]]))
@@ -142,6 +148,9 @@ async def callback(update, context, db, is_admin):
             await q.message.reply_text('The session is saved, but I could not pin it. Give me pin permission, then tap Retry.',
                 reply_markup=InlineKeyboardMarkup([[Button('Retry pin',callback_data=f'setup:pin:{row[0]}')]]))
         return
+    if old_prompt and old_prompt != d.get('prompt'):
+        with db() as conn:
+            message_cleanup.schedule(conn,chat,[old_prompt])
     save(db,chat,user,d)
     await render(context.bot,chat,d)
 
@@ -178,6 +187,8 @@ async def reply(update, context, db, is_admin):
     if error:
         await msg.reply_text(error+' Reply to the original prompt to try again.')
         return True
+    with db() as conn:
+        message_cleanup.schedule(conn,chat,[d['prompt']])
     d.pop('prompt',None)
     save(db,chat,user,d)
     await render(context.bot,chat,d)

@@ -18,6 +18,7 @@ from diary_dashboard import diary_card, TABS
 import group_sessions
 import session_setup
 import photo_diary
+import message_cleanup
 import logging
 from telegram.error import BadRequest
 
@@ -274,6 +275,7 @@ async def diary_callback(update, context):
 
 
 async def post_init(app):
+    message_cleanup.start(app, db)
     await app.bot.set_my_commands([
         BotCommand("start","Open your diary"),
         BotCommand("beer","Record a quantity"),
@@ -455,6 +457,7 @@ async def serve(app):
             await app.bot.set_webhook(os.environ["RENDER_EXTERNAL_URL"]+"/telegram",secret_token=secret,allowed_updates=["message", "callback_query"])
             await asyncio.Event().wait()
         finally:
+            await message_cleanup.stop(app)
             await app.stop()
 
 def main():
@@ -464,13 +467,13 @@ def main():
         group_sessions.init(conn)
         session_setup.init(conn)
         photo_diary.init(conn)
-    app = Application.builder().token(os.environ["TELEGRAM_BOT_TOKEN"]).post_init(post_init).build()
+    app = Application.builder().bot(message_cleanup.CleanupBot(token=os.environ["TELEGRAM_BOT_TOKEN"], cleanup_db=db)).post_init(post_init).post_shutdown(message_cleanup.stop).build()
     app.add_handler(TypeHandler(Update, remember_person), group=-1)
     for name, handler in [("exportphotos",exportphotos),("session",session_command),("start",start),("help",help_command),("beer",beer),("stats",stats),("undo",undo),("groupstats",groupstats),("remove",adminremove),("dashboard",dashboard),("setup",dashboard),("refresh",dashboard),("setscale",setscale)]:
         app.add_handler(CommandHandler(name,handler))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND,natural))
     app.add_handler(MessageHandler(filters.PHOTO | filters.Document.MimeType("image/jpeg") | filters.Document.MimeType("image/png") | filters.Document.MimeType("image/webp"),photo))
-    app.add_handler(CallbackQueryHandler(photo_callback, pattern=r"^photo:[0-9]+:(?:[123]|reply|skip)$"))
+    app.add_handler(CallbackQueryHandler(photo_callback, pattern=r"^photo:[0-9]+:(?:[123]|reply|skip|previous)$"))
     app.add_handler(CallbackQueryHandler(exportphotos, pattern=r"^images:(?:all|[0-9]+)$"))
     app.add_handler(CallbackQueryHandler(setup_callback, pattern=r"^setup:(?:new|pin:[0-9]+|[a-f0-9]{12}:[a-z0-9]+)$"))
     app.add_handler(CallbackQueryHandler(session_callback, pattern=r"^session:[0-9]+:(?:join[01]|start|end|confirm|refresh)$"))

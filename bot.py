@@ -17,6 +17,8 @@ from telegram import InputMediaPhoto, InlineKeyboardMarkup, InlineKeyboardButton
 from telegram.ext import Application, CommandHandler, MessageHandler, ContextTypes, CallbackQueryHandler, filters
 
 from diary_dashboard import diary_card, TABS
+import group_sessions
+import logging
 from telegram.error import BadRequest
 
 def db():
@@ -109,7 +111,23 @@ async def refresh_dashboard(chat_id, bot, create=False):
             except BadRequest:
                 pass
 
-async def safe_refresh(chat_id,bot):
+async def session_command(update, context):
+    try:
+        await group_sessions.command(update, context, db, is_admin)
+    except BadRequest:
+        await update.effective_message.reply_text('Unable to pin the session. Give me permission to pin messages, then retry /session.')
+
+
+async def session_callback(update, context):
+    await group_sessions.callback(update, context, db, is_admin)
+
+
+async def safe_refresh(chat_id,bot, session_ids=()):
+    for sid in {None, *session_ids}:
+        try:
+            await group_sessions.refresh(chat_id, bot, db, sid)
+        except Exception:
+            logging.exception('Unable to refresh session dashboard for chat %s', chat_id)
     try:
         await refresh_dashboard(chat_id,bot)
     except Exception:
@@ -200,6 +218,7 @@ async def help_command(update, context):
     await update.effective_message.reply_text(
         "Use /start to open your dashboard. Log with '1 beer' or /beer 1. "
         "Use /stats to review totals and /undo to remove your latest entry. "
+        "Group admins: /session shared 20, /session race 10, or /session battle 30. "
         "Send a photo captioned /scan for an estimate, then log your own confirmed count.")
 
 
@@ -233,12 +252,13 @@ async def diary_callback(update, context):
         # Delete the confirmed entry only: a repeated click cannot remove the next one.
         message_id = int(action.split(":", 1)[1])
         with db() as conn:
+            affected = group_sessions.affected_sessions(conn, update.effective_chat.id, update.effective_user.id, message_id)
             result = conn.execute("DELETE FROM logs WHERE chat_id=%s AND user_id=%s AND message_id=%s",
                                   (update.effective_chat.id, update.effective_user.id, message_id))
             removed = result.rowcount
         await show_diary(update, notice="Entry removed." if removed else "Entry already removed.")
         if removed:
-            await safe_refresh(update.effective_chat.id, context.bot)
+            await safe_refresh(update.effective_chat.id, context.bot, affected)
 
 
 async def post_init(app):
@@ -248,6 +268,7 @@ async def post_init(app):
         BotCommand("stats","View personal statistics"),
         BotCommand("undo","Remove your last entry"),
         BotCommand("groupstats","View group activity"),
+        BotCommand("session","Create or reopen a group session"),
         BotCommand("help","How to use CountBeer")])
 
 async def record(update, quantity):
@@ -263,6 +284,8 @@ async def record(update, quantity):
             "INSERT INTO logs(chat_id,message_id,user_id,name,quantity) VALUES (%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING",
             (msg.chat_id,msg.message_id,user.id,user.full_name,quantity))
         added = result.rowcount
+        if added:
+            group_sessions.attach_entry(conn, msg.chat_id, msg.message_id, user.id)
     await msg.reply_text(f"✓ <b>Entry saved</b>\nRecorded: {quantity} beer(s).\nUse /undo to correct this entry." if added else "ℹ️ This entry is already saved.", parse_mode="HTML")
     if added:
         await safe_refresh(msg.chat_id, msg.get_bot())
@@ -332,11 +355,12 @@ async def adminremove(update, context):
         await msg.reply_text("Reply to an incorrect original log message with /remove.")
         return
     with db() as conn:
+        affected = group_sessions.affected_sessions(conn, msg.chat_id, message_id=msg.reply_to_message.message_id)
         result = conn.execute("DELETE FROM logs WHERE chat_id=%s AND message_id=%s", (msg.chat_id,msg.reply_to_message.message_id))
         removed = result.rowcount
     await msg.reply_text("Entry removed." if removed else "No matching entry.")
     if removed:
-        await safe_refresh(msg.chat_id,context.bot)
+        await safe_refresh(msg.chat_id,context.bot, affected)
 
 async def stats(update, context):
     with db() as conn:
@@ -351,6 +375,7 @@ async def stats(update, context):
 
 async def undo(update, context):
     with db() as conn:
+        affected = group_sessions.affected_sessions(conn, update.effective_chat.id, update.effective_user.id)
         result = conn.execute("""DELETE FROM logs WHERE (chat_id,message_id) IN (
             SELECT chat_id,message_id FROM logs WHERE chat_id=%s AND user_id=%s
             ORDER BY created_at DESC,message_id DESC LIMIT 1)""",
@@ -358,7 +383,7 @@ async def undo(update, context):
         removed = result.rowcount
     await update.effective_message.reply_text("Latest entry removed." if removed else "No entries to remove.")
     if removed:
-        await safe_refresh(update.effective_chat.id,context.bot)
+        await safe_refresh(update.effective_chat.id,context.bot, affected)
 
 def verified_user(raw):
     pairs = dict(parse_qsl(raw, keep_blank_values=True))
@@ -420,11 +445,14 @@ async def serve(app):
 def main():
     init()
     init_group()
+    with db() as conn:
+        group_sessions.init(conn)
     app = Application.builder().token(os.environ["TELEGRAM_BOT_TOKEN"]).post_init(post_init).build()
-    for name, handler in [("start",start),("help",help_command),("beer",beer),("stats",stats),("undo",undo),("groupstats",groupstats),("remove",adminremove),("dashboard",dashboard),("setup",dashboard),("refresh",dashboard),("setscale",setscale)]:
+    for name, handler in [("session",session_command),("start",start),("help",help_command),("beer",beer),("stats",stats),("undo",undo),("groupstats",groupstats),("remove",adminremove),("dashboard",dashboard),("setup",dashboard),("refresh",dashboard),("setscale",setscale)]:
         app.add_handler(CommandHandler(name,handler))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND,natural))
     app.add_handler(MessageHandler(filters.PHOTO,photo))
+    app.add_handler(CallbackQueryHandler(session_callback, pattern=r"^session:[0-9]+:(?:join[01]|start|end|confirm|refresh)$"))
     app.add_handler(CallbackQueryHandler(diary_callback, pattern=r"^diary:[0-9]+:(?:overview|history|trends|settings|log|undo|delete:[0-9]+)$"))
     if os.getenv("RENDER_EXTERNAL_URL"):
         import asyncio

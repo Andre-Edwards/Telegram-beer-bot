@@ -1,27 +1,18 @@
 """Render the personal diary as a Telegram photo card."""
 import io
 from PIL import Image, ImageDraw, ImageFont
+from session_card import frame
 
 TABS = ("overview", "history", "trends", "settings")
 
 
 def diary_card(data, tab):
-    image = Image.new("RGB", (900, 900), "#101416")
-    draw = ImageDraw.Draw(image)
-    amber, cream, muted = "#efa83d", "#fff0cf", "#c9bba4"
+    image, draw = frame("YOUR PERSONAL DIARY", height=900)
+    amber, cream, muted = "#efb34e", "#fff2d8", "#b9b3a5"
 
     def text(x, y, value, size=26, color=cream):
         draw.text((x, y), str(value), font=ImageFont.load_default(size=size), fill=color)
 
-    draw.rounded_rectangle((24, 24, 876, 876), radius=32, fill="#191f22", outline="#59452d", width=2)
-    draw.rounded_rectangle((60, 62, 118, 124), radius=9, fill=amber)
-    draw.arc((104, 74, 145, 114), 270, 90, fill=amber, width=8)
-    draw.rounded_rectangle((55, 54, 123, 78), radius=10, fill=cream)
-    for x in (74, 88, 102):
-        draw.line((x, 88, x, 112), fill="#59452d", width=3)
-    text(162, 54, "COUNTBEER", 44, amber)
-    text(164, 110, "Your personal beer diary", 24, muted)
-    draw.line((60, 160, 840, 160), fill="#59452d", width=2)
     text(60, 186, tab.upper(), 30, amber)
     days = data["days"]
     if tab == "overview":

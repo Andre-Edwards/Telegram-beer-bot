@@ -22,3 +22,17 @@ The included `render.yaml` configures a web service and PostgreSQL. With `RENDER
 ## Tests
 
 Run `python -m unittest discover -s tests -v`. Tests render cards and check button ownership, navigation, undo targeting, and query scoping using mocks; no live Telegram or database credentials are needed.
+
+## Group sessions
+
+Give the bot permission to pin messages, then create a session as a group administrator:
+
+- `/session shared 20` — combined countdown to 20 recorded beers.
+- `/session race 10` — first participant recorded at 10.
+- `/session battle 30 Amber | Stout` — first team recorded at 30; team names are optional.
+
+Participants tap **Join** (or a team) before an admin taps **Start**. Team selection is locked after starting. Only joined participants' new diary entries in that group count; existing records and private-chat entries are excluded. One open session is allowed per group. The pinned amber card updates on entries, undo, and admin removal. `/session` reopens and repins the latest card if necessary.
+
+Reaching X displays a provisional result. An admin selects **Confirm result** and confirms ending the session. Admins can also end early or cancel a lobby. A result is based on entry order, not verified consumption time. Late corrections update the historical card and require fresh admin confirmation, without reopening counting. Session state survives restarts. Targets are records, not instructions to drink.
+
+For database integration tests, set `SESSION_TEST_DATABASE_URL` to an **isolated UTF-8 PostgreSQL test database** and run the test command above. The suite recreates its `session_test` schema; never point it at production.

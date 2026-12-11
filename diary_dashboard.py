@@ -51,7 +51,7 @@ def diary_card(data, tab):
                                   "Log: send '1 beer' or /beer 1.",
                                   "Undo asks before removing an entry.",
                                   "Refresh reloads your latest records.",
-                                  "Photo help: send a photo captioned /scan.")):
+                                  "Send a photo, then enter counts or tags.")):
             text(60, 280 + y * 76, line, 26, muted)
     text(60, 824, "THIS CHAT  /  UTC  /  Keep an accurate record", 21, muted)
     output = io.BytesIO()

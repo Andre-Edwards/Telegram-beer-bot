@@ -8,7 +8,7 @@ A Python Telegram bot with PostgreSQL persistence and duplicate-message protecti
 
 **Log beer** prompts for a message such as `1 beer` or `/beer 1`. **Undo** asks for confirmation before deleting the selected entry. **Refresh** reloads the current tab. Existing miniapp reply keyboards are replaced on `/start`; the dashboard does not need the miniapp. The legacy `/app` and `/api/diary` routes remain available for existing links.
 
-Other commands: `/help`, `/stats`, `/undo`, `/groupstats`. Group administrators can use `/dashboard` to pin the group card, `/setscale 1000` to change its chart scale, and `/remove` in reply to an original log message to correct it. Photo estimates are available by sending a photo captioned `/scan`, when `OPENAI_API_KEY` is configured. Estimates do not automatically create entries.
+Other commands: `/help`, `/stats`, `/undo`, `/groupstats`. Group administrators can use `/dashboard` to pin the group card, `/setscale 1000` to change its chart scale, and `/remove` in reply to an original log message to correct it. Photos use manual count prompts; no AI service or API key is needed.
 
 ## Setup
 
@@ -49,3 +49,21 @@ Tap **New session · admin** on the group dashboard, a completed-session card, o
 Back and Cancel are available throughout. Only the admin who opened a draft can edit it, and admin permissions are rechecked at each step. Drafts are scoped to the group and admin, survive bot restarts, and expire after one hour. Custom replies must answer the current prompt so normal chat and beer logging remain unaffected. Failed pinning offers a Retry pin button.
 
 The database test suite also recreates a `setup_test` schema in the isolated test database.
+
+## Photos, tagged counts, and compilation downloads
+
+Send a photo, image file (JPEG/PNG/WebP), or album. The bot saves its Telegram file reference and asks how many beers to record. Tap a quantity for yourself, or **Other / tag people** and reply with:
+
+- `2` — two for the person replying.
+- `@sam 2 @me 1` — two for Sam and one for the person sending this reply.
+- Telegram's clickable person mention followed by a number also works for members without usernames.
+
+Tagged counts also work as photo captions or standalone group messages. Any group member may log for other current members; the receipt identifies who recorded the counts. For username lookup, each person must first interact with the bot **in that group** (for example, send `/start`). The bot verifies current membership and username before recording; an unknown tag prevents the entire batch from being saved.
+
+One album receives one count prompt; its counts are recorded once, and all of its images are retained. **Keep image only** archives it without counts. Each person can `/undo` their own count; admins can `/remove` by replying to any photo in the album or its count reply. To replace removed counts, send a new tagged message. Corrections do not delete the archived images. Joined participants' counts also update their active session.
+
+Tap **Download images** or use `/exportphotos` for all archived images in the current chat. A session card's download button exports images uploaded during that session. Exports arrive in numbered ZIP parts with chronological filenames and `index.json` metadata. They are sent back into the same chat. Exports run in the background while normal logging remains available.
+
+Archiving starts when this feature is deployed; the bot cannot recover earlier chat history, so resend old images to include them. Files remain on Telegram, with durable references in PostgreSQL, and are downloaded on demand. Missing or oversized files are listed in the ZIP index rather than silently omitted. The bot exports the largest Telegram photo version it received; send an image as a file to preserve its original quality. The hosted Telegram Bot API currently limits downloads to 20 MB per file; ZIP parts stay below its 50 MB upload limit ([Telegram file limits](https://core.telegram.org/bots/api#sending-files)).
+
+Startup migrates the diary key to `(chat_id, message_id, user_id)` and preserves existing session links. This allows multiple people in one entry. Recording receipts prevent replaying a completed photo or message from re-adding counts after undo. Integration tests also recreate an isolated `photo_test` schema.

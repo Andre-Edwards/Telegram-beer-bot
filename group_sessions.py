@@ -29,19 +29,39 @@ def init(conn):
         UNIQUE(chat_id,message_id),
         FOREIGN KEY(chat_id,message_id) REFERENCES logs(chat_id,message_id) ON DELETE CASCADE)""")
 
+    # Upgrade existing single-person entries without losing diary/session history.
+    conn.execute("""ALTER TABLE logs ADD COLUMN IF NOT EXISTS recorded_by BIGINT;
+        UPDATE logs SET recorded_by=user_id WHERE recorded_by IS NULL;
+        ALTER TABLE beer_session_entries ADD COLUMN IF NOT EXISTS user_id BIGINT;
+        UPDATE beer_session_entries e SET user_id=l.user_id FROM logs l
+        WHERE e.chat_id=l.chat_id AND e.message_id=l.message_id AND e.user_id IS NULL;
+        ALTER TABLE beer_session_entries ALTER COLUMN user_id SET NOT NULL;
+        DO $$ BEGIN
+          IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='logs'::regclass
+              AND contype='p' AND pg_get_constraintdef(oid)='PRIMARY KEY (chat_id, message_id)') THEN
+            ALTER TABLE beer_session_entries DROP CONSTRAINT beer_session_entries_chat_id_message_id_fkey;
+            ALTER TABLE beer_session_entries DROP CONSTRAINT beer_session_entries_chat_id_message_id_key;
+            ALTER TABLE logs DROP CONSTRAINT logs_pkey;
+            ALTER TABLE logs ADD PRIMARY KEY(chat_id,message_id,user_id);
+            ALTER TABLE beer_session_entries ADD UNIQUE(chat_id,message_id,user_id);
+            ALTER TABLE beer_session_entries ADD FOREIGN KEY(chat_id,message_id,user_id)
+                REFERENCES logs(chat_id,message_id,user_id) ON DELETE CASCADE;
+          END IF;
+        END $$;""")
+
 
 def attach_entry(conn, chat_id, message_id, user_id):
     # Called in the same transaction as the original diary INSERT.
-    conn.execute("""INSERT INTO beer_session_entries(session_id,chat_id,message_id)
-        SELECT s.id,%s,%s FROM beer_sessions s JOIN beer_session_members m ON m.session_id=s.id
+    conn.execute("""INSERT INTO beer_session_entries(session_id,chat_id,message_id,user_id)
+        SELECT s.id,%s,%s,%s FROM beer_sessions s JOIN beer_session_members m ON m.session_id=s.id
         WHERE s.chat_id=%s AND s.status='active' AND m.user_id=%s
-        ON CONFLICT DO NOTHING""", (chat_id, message_id, chat_id, user_id))
+        ON CONFLICT DO NOTHING""", (chat_id, message_id, user_id, chat_id, user_id))
 
 
 def affected_sessions(conn, chat_id, user_id=None, message_id=None):
     """Find dashboards before deleting their entry links via ON DELETE CASCADE."""
     ids = [r[0] for r in conn.execute("""SELECT DISTINCT e.session_id
-        FROM beer_session_entries e JOIN logs l USING(chat_id,message_id)
+        FROM beer_session_entries e JOIN logs l USING(chat_id,message_id,user_id)
         WHERE l.chat_id=%s AND (%s::bigint IS NULL OR l.user_id=%s)
         AND l.message_id=COALESCE(%s::bigint, (SELECT message_id FROM logs
             WHERE chat_id=%s AND user_id=%s ORDER BY created_at DESC,message_id DESC LIMIT 1))""",
@@ -60,7 +80,7 @@ def load(conn, chat_id, session_id=None):
     session = dict(zip(('id','mode','target','status','team_a','team_b','pinned_id','result_confirmed'), row))
     members = conn.execute('SELECT user_id,name,team FROM beer_session_members WHERE session_id=%s ORDER BY user_id', (session['id'],)).fetchall()
     entries = conn.execute("""SELECT l.user_id,l.quantity FROM beer_session_entries e
-        JOIN logs l USING(chat_id,message_id) WHERE e.session_id=%s ORDER BY e.id""", (session['id'],)).fetchall()
+        JOIN logs l USING(chat_id,message_id,user_id) WHERE e.session_id=%s ORDER BY e.id""", (session['id'],)).fetchall()
     session.update(calculate(session, members, entries))
     return session
 
@@ -102,7 +122,7 @@ def keyboard(s):
         rows.append([button('Confirm corrected result · admin', 'end')])
     if s['status'] == 'ended':
         rows.append([Button('New session · admin', callback_data='setup:new')])
-    rows.append([button('Refresh', 'refresh')])
+    rows.append([button('Refresh', 'refresh'), Button('Download images', callback_data=f"images:{s['id']}")])
     return InlineKeyboardMarkup(rows)
 
 

@@ -6,7 +6,7 @@ from telegram.ext import ExtBot
 from telegram.error import BadRequest, Forbidden, NetworkError, RetryAfter
 
 logger = logging.getLogger(__name__)
-DELAY = 30
+DELAY = 10
 
 
 def init(conn):

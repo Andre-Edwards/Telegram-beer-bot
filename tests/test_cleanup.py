@@ -46,11 +46,11 @@ class Queue(unittest.IsolatedAsyncioTestCase):
         with self.db() as conn:
             return conn.execute('SELECT message_id,attempts FROM bot_message_cleanup ORDER BY message_id').fetchall()
 
-    async def test_thirty_second_delay_and_restart_persistence(self):
+    async def test_ten_second_delay_and_restart_persistence(self):
         with self.db() as conn:
             cleanup.schedule(conn,-100,[1])
             seconds=conn.execute('SELECT extract(epoch FROM due_at-now()) FROM bot_message_cleanup').fetchone()[0]
-            self.assertEqual(seconds,30)
+            self.assertEqual(seconds,10)
         await cleanup.sweep(self.bot,self.db)
         self.bot.delete_message.assert_not_awaited()
         with self.db() as conn:

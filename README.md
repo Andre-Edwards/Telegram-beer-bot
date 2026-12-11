@@ -31,7 +31,7 @@ Give the bot permission to pin messages, then create a session as a group admini
 - `/session race 10` — first participant recorded at 10.
 - `/session battle 30 Amber | Stout` — first team recorded at 30; team names are optional.
 
-Participants tap **Join** (or a team) before an admin taps **Start**. Team selection is locked after starting. Only joined participants' new diary entries in that group count; existing records and private-chat entries are excluded. One open session is allowed per group. The pinned amber card updates on entries, undo, and admin removal. `/session` opens the setup flow; if a session is already open, it offers a Reopen & pin button.
+In team battles, participants tap a team before an admin taps **Start**. Shared countdown and First to X include everyone automatically after an admin starts the session. Team selection is locked after starting. New diary entries in that group count (team battles require team membership); existing records and private-chat entries are excluded. One open session is allowed per group. The pinned amber card updates on entries, undo, and admin removal. `/session` opens the setup flow; if a session is already open, it offers a Reopen & pin button.
 
 Reaching X displays a provisional result. An admin selects **Confirm result** and confirms ending the session. Admins can also end early or cancel a lobby. A result is based on entry order, not verified consumption time. Late corrections update the historical card and require fresh admin confirmation, without reopening counting. Session state survives restarts. Targets are records, not instructions to drink.
 
@@ -76,12 +76,12 @@ Download buttons remain on diaries and session dashboards, not on photo prompts.
 
 ## Automatic message cleanup
 
-Temporary bot text replies and confirmations disappear after about 30 seconds. Photo buttons remain until the photo is recorded or skipped, then their prompts disappear after 30 seconds. Completed team-name/target prompts are cleaned up too. Active menus, diary/session image cards, ZIP downloads, and users' photos and messages remain. Pending deletions are stored in PostgreSQL and resume after restarts; Telegram permission or connectivity limits can delay or prevent deletion. Cleanup tests use an isolated `cleanup_test` schema.
+Temporary bot text replies and confirmations disappear after about 10 seconds. Photo buttons remain until the photo is recorded or skipped, then their prompts disappear after 10 seconds. Completed team-name/target prompts are cleaned up too. Active menus, diary/session image cards, ZIP downloads, and users' photos and messages remain. Pending deletions are stored in PostgreSQL and resume after restarts; Telegram permission or connectivity limits can delay or prevent deletion. Cleanup tests use an isolated `cleanup_test` schema.
 
 ## Random rolls
 
-`/roll 100` returns a random whole number from 0 through 100, inclusive. Supply any whole-number maximum from 0 to 999999999. Rolls identify the roller, do not change beer counts, and disappear after 30 seconds like other temporary bot replies.
+`/roll 100` returns a random whole number from 0 through 100, inclusive. Supply any whole-number maximum from 0 to 999999999. Rolls identify the roller, do not change beer counts, and disappear after 10 seconds like other temporary bot replies.
 
 ## Open First-to-X sessions
 
-First to X includes everyone in the group automatically. An admin can start an empty lobby without a Join step. Anyone who records beers (including a tagged recipient) appears in the standings; only entries recorded while the session is active count. Shared countdown and team battle still use their existing Join controls.
+Shared countdown and First to X include everyone in the group automatically. An admin can start an empty lobby without a Join step. Anyone who records beers (including a tagged recipient) appears in the standings; only entries recorded while the session is active count. Only team battle requires joining a team.

@@ -81,3 +81,7 @@ Temporary bot text replies and confirmations disappear after about 30 seconds. P
 ## Random rolls
 
 `/roll 100` returns a random whole number from 0 through 100, inclusive. Supply any whole-number maximum from 0 to 999999999. Rolls identify the roller, do not change beer counts, and disappear after 30 seconds like other temporary bot replies.
+
+## Open First-to-X sessions
+
+First to X includes everyone in the group automatically. An admin can start an empty lobby without a Join step. Anyone who records beers (including a tagged recipient) appears in the standings; only entries recorded while the session is active count. Shared countdown and team battle still use their existing Join controls.

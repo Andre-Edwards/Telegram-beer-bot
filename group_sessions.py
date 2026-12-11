@@ -51,6 +51,13 @@ def init(conn):
 
 
 def attach_entry(conn, chat_id, message_id, user_id):
+    # First-to-X is open: register each recorder (including tagged recipients) on entry.
+    conn.execute("""INSERT INTO beer_session_members(session_id,user_id,name,team)
+        SELECT s.id,l.user_id,l.name,0 FROM beer_sessions s JOIN logs l ON l.chat_id=s.chat_id
+        WHERE s.chat_id=%s AND s.status='active' AND s.mode='race'
+        AND l.message_id=%s AND l.user_id=%s
+        ON CONFLICT(session_id,user_id) DO UPDATE SET name=EXCLUDED.name""",
+        (chat_id,message_id,user_id))
     # Called in the same transaction as the original diary INSERT.
     conn.execute("""INSERT INTO beer_session_entries(session_id,chat_id,message_id,user_id)
         SELECT s.id,%s,%s,%s FROM beer_sessions s JOIN beer_session_members m ON m.session_id=s.id
@@ -113,8 +120,9 @@ def keyboard(s):
         return Button(label, callback_data=f"session:{s['id']}:{action}")
     rows = []
     if s['status'] == 'lobby':
-        rows.append([button('Join ' + s['team_a'], 'join0'), button('Join ' + s['team_b'], 'join1')]
-                    if s['mode'] == 'battle' else [button('Join session', 'join0')])
+        if s['mode'] != 'race':
+            rows.append([button('Join ' + s['team_a'], 'join0'), button('Join ' + s['team_b'], 'join1')]
+                        if s['mode'] == 'battle' else [button('Join session', 'join0')])
         rows.append([button('Start · admin', 'start'), button('Cancel session · admin', 'end')])
     elif s['status'] == 'active':
         rows.append([button('Confirm result · admin' if s['winner'] else 'End session · admin', 'end')])
@@ -134,7 +142,7 @@ async def refresh(chat_id, bot, db, session_id=None, pin=False):
     result = (f"Result: {s['winner']}" if s['status'] == 'ended' and s['result_confirmed'] else f"Awaiting admin confirmation: {s['winner']}") if s['winner'] else 'No target reached.'
     caption = (f"COUNTBEER · {MODES[s['mode']]} · {s['status'].title()}\n"
                f"Target: {s['target']} · Recorded: {s['total']} · Participants: {s['members']}\n"
-               + ('Join before the admin starts. Only new entries in this group count.' if s['status'] == 'lobby'
+               + (('Everyone in this group is included. Admin: tap Start.' if s['mode']=='race' else 'Join before the admin starts. Only new entries in this group count.') if s['status'] == 'lobby'
                   else result + '\nFirst means first recorded. Corrections update results.')
                + '\nLog actual consumption with /beer 1 or “1 beer”.')
     media = session_card(s)
@@ -212,7 +220,7 @@ async def callback(update, context, db, is_admin):
                 ON CONFLICT(session_id,user_id) DO UPDATE SET name=EXCLUDED.name,team=EXCLUDED.team""",
                 (s['id'], uid, update.effective_user.full_name, team))
         elif action == 'start' and s['status'] == 'lobby':
-            if not s['members'] or (s['mode'] == 'battle' and not all(s['team_sizes'])):
+            if s['mode'] != 'race' and (not s['members'] or (s['mode'] == 'battle' and not all(s['team_sizes']))):
                 await q.message.reply_text('Join first. Team battle needs at least one participant on each team.')
                 return
             conn.execute("UPDATE beer_sessions SET status='active',started_at=now() WHERE id=%s", (s['id'],))

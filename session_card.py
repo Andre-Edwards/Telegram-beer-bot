@@ -51,7 +51,7 @@ def encode(image):
 def session_card(s):
     modes = {'shared':'SHARED COUNTDOWN', 'race':'FIRST TO X', 'battle':'TEAM BATTLE'}
     image, d = frame('GROUP SESSIONS  /  ' + modes[s['mode']])
-    label = 'LOBBY · JOIN BELOW' if s['status'] == 'lobby' else (
+    label = ('LOBBY · OPEN TO EVERYONE' if s['mode']=='race' else 'LOBBY · JOIN BELOW') if s['status'] == 'lobby' else (
         'FINAL · ADMIN CONFIRMED' if s['status'] == 'ended' and s['winner'] and s.get('result_confirmed') else
         'CORRECTED · NEEDS CONFIRMATION' if s['status'] == 'ended' and not s.get('result_confirmed') else
         'SESSION ENDED' if s['status'] == 'ended' else
@@ -69,8 +69,9 @@ def session_card(s):
     text(d, (44, 516), 'TEAMS' if s['mode']=='battle' else 'PARTICIPANTS', 21, MUTED)
     rows = s['rows'][:4]
     if not rows:
-        text(d, (44, 585), 'Your session starts with a team.', 31)
-        text(d, (44, 637), 'Tap Join below, then ask an admin to start.', 25, MUTED)
+        text(d, (44, 585), 'Everyone in the group is included.' if s['mode']=='race' else 'Your session starts with a team.', 31)
+        text(d, (44, 637), ('Admin: tap Start. Then log beers to appear.' if s['status']=='lobby' else 'Log beers to appear in the standings.') if s['mode']=='race'
+             else 'Tap Join below, then ask an admin to start.', 25, MUTED)
     for i, (name, count) in enumerate(rows):
         y = 560 + i*76
         d.rounded_rectangle((40,y,860,y+64), radius=14, fill='#1d2325')

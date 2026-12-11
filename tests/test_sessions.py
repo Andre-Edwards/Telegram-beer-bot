@@ -57,7 +57,7 @@ class DatabaseFlows(unittest.IsolatedAsyncioTestCase):
 
     def record(self, mid, uid, quantity):
         with self.db() as conn:
-            conn.execute('INSERT INTO logs(chat_id,message_id,user_id,name,quantity) VALUES(-100,%s,%s,%s,%s)', (mid,uid,str(uid),quantity))
+            conn.execute('INSERT INTO logs(chat_id,message_id,user_id,name,quantity) VALUES(-100,%s,%s,%s,%s)', (mid,uid,f'User {uid}',quantity))
             sessions.attach_entry(conn,-100,mid,uid)
             sessions.attach_entry(conn,-100,mid,uid)  # Redelivery doesn't double count.
 
@@ -77,7 +77,8 @@ class DatabaseFlows(unittest.IsolatedAsyncioTestCase):
             await self.action(sid,'join0',3)  # Membership freezes after Start.
             self.assertEqual(self.state(sid)['members'],2)
             mid += 1
-            self.record(mid,3,99)  # Nonmembers excluded.
+            if mode != 'race':
+                self.record(mid,3,99)  # Other modes still require joining.
             mid += 1
             first = mid
             self.record(mid,1,3)
@@ -122,6 +123,30 @@ class DatabaseFlows(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.state(sid)['status'],'active')
         with self.assertRaises(psycopg.errors.UniqueViolation):
             self.create('race')
+
+    async def test_race_counts_everyone_without_joining(self):
+        sid=self.create('race')
+        self.record(10,1,50)  # Lobby records must not count.
+        await self.action(sid,'start')
+        self.assertEqual(self.state(sid)['status'],'active')
+        self.assertEqual(self.state(sid)['members'],0)
+        self.record(11,1,2)
+        self.record(12,2,3)
+        self.assertEqual(self.state(sid)['members'],2)
+        self.assertEqual(self.state(sid)['total'],5)
+        self.assertEqual(self.state(sid)['winner'],'User 2')
+        # Tagged people can share a message and are each admitted automatically.
+        self.record(13,3,1)
+        self.record(13,4,2)
+        self.assertEqual(self.state(sid)['members'],4)
+        self.assertEqual(self.state(sid)['total'],8)
+        with self.db() as conn:
+            conn.execute('DELETE FROM logs WHERE chat_id=-100 AND message_id=13 AND user_id=3')
+        self.assertEqual(self.state(sid)['total'],7)
+        await self.action(sid,'confirm')
+        self.record(14,5,5)
+        self.assertEqual(self.state(sid)['members'],4)
+        self.assertEqual(self.state(sid)['total'],7)
 
     async def test_pin_creation_and_recovery(self):
         sid = self.create('shared')

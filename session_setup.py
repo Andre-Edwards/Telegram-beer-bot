@@ -47,7 +47,8 @@ def view(d):
         title += f"Review session\nMode: {group_sessions.MODES[d['mode']]}\nTarget: {d['target']}"
         if d['mode'] == 'battle':
             title += f"\nTeams: {d['teams'][0]} vs {d['teams'][1]}"
-        title += '\n\nCreate the lobby, let people join, then tap Start.'
+        title += ('\n\nEveryone in this group is included. Create the lobby, then tap Start.'
+                  if d['mode']=='race' else '\n\nCreate the lobby, let people join, then tap Start.')
         rows = [[b('Create & pin lobby','create')]]
     rows.append(([b('Back','back')] if step != 'mode' else []) + [b('Cancel','cancel')])
     return title, InlineKeyboardMarkup(rows)
@@ -141,7 +142,8 @@ async def callback(update, context, db, is_admin):
         if not row:
             await q.edit_message_text('Another session is already open. End it before creating a new one.')
             return
-        await q.edit_message_text('Session created. Join the lobby, then tap Start.')
+        await q.edit_message_text('Session created. Everyone is included; tap Start.' if d['mode']=='race'
+                                  else 'Session created. Join the lobby, then tap Start.')
         try:
             await group_sessions.refresh(chat,context.bot,db,row[0],pin=True)
         except BadRequest:

@@ -13,8 +13,11 @@ import base64
 import json
 import httpx
 import psycopg
-from telegram import InputMediaPhoto, InlineKeyboardMarkup, InlineKeyboardButton, Update, ReplyKeyboardMarkup, BotCommand, KeyboardButton, WebAppInfo
-from telegram.ext import Application, CommandHandler, MessageHandler, ContextTypes, filters
+from telegram import InputMediaPhoto, InlineKeyboardMarkup, InlineKeyboardButton, Update, ReplyKeyboardMarkup, BotCommand, ForceReply
+from telegram.ext import Application, CommandHandler, MessageHandler, ContextTypes, CallbackQueryHandler, filters
+
+from diary_dashboard import diary_card, TABS
+from telegram.error import BadRequest
 
 def db():
     return psycopg.connect(os.environ["DATABASE_URL"])
@@ -140,19 +143,103 @@ async def setscale(update,context):
 
 def menu():
     rows = [["📊 My stats", "📝 How to log"], ["↩️ Undo last", "📷 Photo help"]]
-    if os.getenv("RENDER_EXTERNAL_URL"):
-        rows.insert(0, [KeyboardButton("Open dashboard", web_app=WebAppInfo(os.environ["RENDER_EXTERNAL_URL"]+"/app"))])
     return ReplyKeyboardMarkup(rows, resize_keyboard=True, is_persistent=True)
 
+def diary_data(chat_id, user_id):
+    with db() as conn:
+        conn.execute("SET LOCAL TIME ZONE 'UTC'")
+        totals = conn.execute("""SELECT
+            COALESCE(SUM(quantity) FILTER (WHERE created_at >= now()-interval '24 hours'),0),
+            COALESCE(SUM(quantity),0) FROM logs WHERE chat_id=%s AND user_id=%s""",
+            (chat_id, user_id)).fetchone()
+        days = conn.execute("""SELECT d::date, COALESCE(SUM(l.quantity),0)
+            FROM generate_series(current_date-6,current_date,interval '1 day') d
+            LEFT JOIN logs l ON l.chat_id=%s AND l.user_id=%s AND l.created_at::date=d::date
+            GROUP BY d ORDER BY d""", (chat_id, user_id)).fetchall()
+    return {"today": totals[0], "total": totals[1], "days": days}
+
+
+def diary_buttons(user_id, tab):
+    def button(label, action):
+        return InlineKeyboardButton(label, callback_data=f"diary:{user_id}:{action}")
+    return InlineKeyboardMarkup([
+        [button(("• " if tab == name else "") + name.title(), name) for name in TABS],
+        [button("📝 Log beer", "log"), button("↩️ Undo", "undo"), button("↻ Refresh", tab)],
+    ])
+
+
+async def show_diary(update, tab="overview", notice=None):
+    uid, cid = update.effective_user.id, update.effective_chat.id
+    data = diary_data(cid, uid)
+    caption = (f"COUNTBEER · {tab.title()} · Records in this chat\n"
+               f"Last 24 hours: {data['today']} · All time: {data['total']}\n"
+               "Send '1 beer' or /beer 1 to log. Daily history uses UTC.")
+    if notice:
+        caption += "\n" + notice
+    card = diary_card(data, tab)
+    keyboard = diary_buttons(uid, tab)
+    if update.callback_query:
+        try:
+            await update.callback_query.edit_message_media(
+                media=InputMediaPhoto(card, caption=caption), reply_markup=keyboard)
+        except BadRequest as exc:
+            if "message is not modified" not in str(exc).lower():
+                raise
+    else:
+        await update.effective_message.reply_photo(card, caption=caption, reply_markup=keyboard)
+
+
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    # Replace any previously installed reply keyboard containing the miniapp button.
+    if update.effective_chat.type == "private":
+        await update.effective_message.reply_text("Your diary is right here in chat.", reply_markup=menu())
+    await show_diary(update)
+
+
+async def help_command(update, context):
     await update.effective_message.reply_text(
-        "🍺 <b>COUNTBEER</b>\n<i>Your personal beer diary.</i>\n"
-        "━━━━━━━━━━━━━━\n\n"
-        "📝 <b>Log</b> — type '1 beer' or /beer 1\n"
-        "📊 <b>Review</b> — see your personal history\n"
-        "📷 <b>Scan</b> — send a photo with /scan\n\n"
-        "Keep an accurate record, at your own pace.",
-        parse_mode="HTML", reply_markup=menu() if update.effective_chat.type == "private" else None)
+        "Use /start to open your dashboard. Log with '1 beer' or /beer 1. "
+        "Use /stats to review totals and /undo to remove your latest entry. "
+        "Send a photo captioned /scan for an estimate, then log your own confirmed count.")
+
+
+async def diary_callback(update, context):
+    query = update.callback_query
+    _, owner, action = query.data.split(":", 2)
+    if owner != str(update.effective_user.id):
+        await query.answer("This diary belongs to someone else. Use /start for yours.", show_alert=True)
+        return
+    await query.answer()
+    if action in TABS:
+        await show_diary(update, action)
+    elif action == "log":
+        await query.message.reply_text(
+            "Reply with a quantity and 'beer', for example '1 beer', or use /beer 1.",
+            reply_markup=ForceReply(selective=True, input_field_placeholder="1 beer"))
+    elif action == "undo":
+        with db() as conn:
+            row = conn.execute("""SELECT message_id, quantity FROM logs
+                WHERE chat_id=%s AND user_id=%s ORDER BY created_at DESC,message_id DESC LIMIT 1""",
+                (update.effective_chat.id, update.effective_user.id)).fetchone()
+        if not row:
+            await show_diary(update, notice="No entries to remove.")
+            return
+        await query.edit_message_caption(
+            caption=f"Remove your latest entry of {row[1]} beer(s)?",
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton("Remove entry", callback_data=f"diary:{owner}:delete:{row[0]}"),
+                InlineKeyboardButton("Cancel", callback_data=f"diary:{owner}:overview")]]))
+    elif action.startswith("delete:"):
+        # Delete the confirmed entry only: a repeated click cannot remove the next one.
+        message_id = int(action.split(":", 1)[1])
+        with db() as conn:
+            result = conn.execute("DELETE FROM logs WHERE chat_id=%s AND user_id=%s AND message_id=%s",
+                                  (update.effective_chat.id, update.effective_user.id, message_id))
+            removed = result.rowcount
+        await show_diary(update, notice="Entry removed." if removed else "Entry already removed.")
+        if removed:
+            await safe_refresh(update.effective_chat.id, context.bot)
+
 
 async def post_init(app):
     await app.bot.set_my_commands([
@@ -195,7 +282,7 @@ async def natural(update, context):
     if msg.text == "↩️ Undo last":
         return await undo(update, context)
     if msg.text == "📝 How to log":
-        return await start(update, context)
+        return await help_command(update, context)
     if msg.text == "📷 Photo help":
         return await msg.reply_text("📷 Send a photo with the caption /scan. Review the estimate before logging. Photo scanning requires an API key.")
     match = re.fullmatch(r"\s*(?:(?:i\s+)?(?:had|drank|finished)\s+)?([0-9]{1,3}|a|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:(?:angkor|anchor|cambodia|singha|chang|leo|heineken)\s+)?beers?[.!]?\s*", msg.text, re.I)
@@ -325,7 +412,7 @@ async def serve(app):
         server.listen(int(os.getenv("PORT","10000")),address="0.0.0.0")
         await app.start()
         try:
-            await app.bot.set_webhook(os.environ["RENDER_EXTERNAL_URL"]+"/telegram",secret_token=secret,allowed_updates=["message"])
+            await app.bot.set_webhook(os.environ["RENDER_EXTERNAL_URL"]+"/telegram",secret_token=secret,allowed_updates=["message", "callback_query"])
             await asyncio.Event().wait()
         finally:
             await app.stop()
@@ -334,15 +421,16 @@ def main():
     init()
     init_group()
     app = Application.builder().token(os.environ["TELEGRAM_BOT_TOKEN"]).post_init(post_init).build()
-    for name, handler in [("start",start),("help",start),("beer",beer),("stats",stats),("undo",undo),("groupstats",groupstats),("remove",adminremove),("dashboard",dashboard),("setup",dashboard),("refresh",dashboard),("setscale",setscale)]:
+    for name, handler in [("start",start),("help",help_command),("beer",beer),("stats",stats),("undo",undo),("groupstats",groupstats),("remove",adminremove),("dashboard",dashboard),("setup",dashboard),("refresh",dashboard),("setscale",setscale)]:
         app.add_handler(CommandHandler(name,handler))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND,natural))
     app.add_handler(MessageHandler(filters.PHOTO,photo))
+    app.add_handler(CallbackQueryHandler(diary_callback, pattern=r"^diary:[0-9]+:(?:overview|history|trends|settings|log|undo|delete:[0-9]+)$"))
     if os.getenv("RENDER_EXTERNAL_URL"):
         import asyncio
         asyncio.run(serve(app))
     else:
-        app.run_polling(allowed_updates=["message"])
+        app.run_polling(allowed_updates=["message", "callback_query"])
 
 if __name__ == "__main__":
     main()

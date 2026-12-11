@@ -95,7 +95,7 @@ class Buttons(unittest.IsolatedAsyncioTestCase):
         event.callback_query = None
         event.effective_chat.type = 'private'
         event.effective_message = SimpleNamespace(reply_text=AsyncMock(), reply_photo=AsyncMock())
-        with patch.object(bot, 'diary_data', return_value=DATA):
+        with patch.object(bot, 'diary_data', return_value=DATA), patch.object(bot.command_menu, 'refresh_for_chat', new_callable=AsyncMock):
             await bot.start(event, SimpleNamespace())
         event.effective_message.reply_text.assert_awaited_once()
         event.effective_message.reply_photo.assert_awaited_once()

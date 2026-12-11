@@ -20,6 +20,7 @@ import group_sessions
 import session_setup
 import photo_diary
 import message_cleanup
+import command_menu
 import logging
 from telegram.error import BadRequest
 
@@ -219,6 +220,7 @@ async def show_diary(update, tab="overview", notice=None):
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await command_menu.refresh_for_chat(update, context)
     # Replace any previously installed reply keyboard containing the miniapp button.
     if update.effective_chat.type == "private":
         await update.effective_message.reply_text("Your diary is right here in chat.", reply_markup=menu())
@@ -277,16 +279,8 @@ async def diary_callback(update, context):
 
 async def post_init(app):
     message_cleanup.start(app, db)
-    await app.bot.set_my_commands([
-        BotCommand("start","Open your diary"),
-        BotCommand("beer","Record a quantity"),
-        BotCommand("roll","Roll a random number: /roll 100"),
-        BotCommand("stats","View personal statistics"),
-        BotCommand("undo","Remove your last entry"),
-        BotCommand("groupstats","View group activity"),
-        BotCommand("session","Create or reopen a group session"),
-        BotCommand("exportphotos","Download this chat’s saved images"),
-        BotCommand("help","How to use CountBeer")])
+    await command_menu.register(app.bot)
+
 
 async def record(update, quantity):
     if not 1 <= quantity <= 100:

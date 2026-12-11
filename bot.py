@@ -9,6 +9,7 @@ from pathlib import Path
 import tornado.web
 import tornado.httpserver
 import re
+import secrets
 import json
 import psycopg
 from telegram import InputMediaPhoto, InlineKeyboardMarkup, InlineKeyboardButton, Update, ReplyKeyboardMarkup, BotCommand, ForceReply
@@ -279,6 +280,7 @@ async def post_init(app):
     await app.bot.set_my_commands([
         BotCommand("start","Open your diary"),
         BotCommand("beer","Record a quantity"),
+        BotCommand("roll","Roll a random number: /roll 100"),
         BotCommand("stats","View personal statistics"),
         BotCommand("undo","Remove your last entry"),
         BotCommand("groupstats","View group activity"),
@@ -300,6 +302,15 @@ async def record(update, quantity):
     await msg.reply_text(f"✓ <b>Entry saved</b>\nRecorded: {quantity} beer(s).\nUse /undo to correct this entry." if added else "ℹ️ This entry is already saved.", parse_mode="HTML")
     if added:
         await safe_refresh(msg.chat_id, msg.get_bot())
+
+async def roll(update, context):
+    if len(context.args) != 1 or not re.fullmatch(r"[0-9]{1,9}", context.args[0]):
+        await update.effective_message.reply_text("Usage: /roll 100 — choose a maximum from 0 to 999999999.")
+        return
+    maximum = int(context.args[0])
+    result = secrets.randbelow(maximum + 1)
+    await update.effective_message.reply_text(f"🎲 {update.effective_user.full_name} rolled {result} (0–{maximum}).")
+
 
 async def beer(update, context):
     if len(context.args) != 1 or not re.fullmatch(r"[0-9]{1,3}", context.args[0]):
@@ -469,7 +480,7 @@ def main():
         photo_diary.init(conn)
     app = Application.builder().bot(message_cleanup.CleanupBot(token=os.environ["TELEGRAM_BOT_TOKEN"], cleanup_db=db)).post_init(post_init).post_shutdown(message_cleanup.stop).build()
     app.add_handler(TypeHandler(Update, remember_person), group=-1)
-    for name, handler in [("exportphotos",exportphotos),("session",session_command),("start",start),("help",help_command),("beer",beer),("stats",stats),("undo",undo),("groupstats",groupstats),("remove",adminremove),("dashboard",dashboard),("setup",dashboard),("refresh",dashboard),("setscale",setscale)]:
+    for name, handler in [("roll",roll),("exportphotos",exportphotos),("session",session_command),("start",start),("help",help_command),("beer",beer),("stats",stats),("undo",undo),("groupstats",groupstats),("remove",adminremove),("dashboard",dashboard),("setup",dashboard),("refresh",dashboard),("setscale",setscale)]:
         app.add_handler(CommandHandler(name,handler))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND,natural))
     app.add_handler(MessageHandler(filters.PHOTO | filters.Document.MimeType("image/jpeg") | filters.Document.MimeType("image/png") | filters.Document.MimeType("image/webp"),photo))

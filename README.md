@@ -77,3 +77,7 @@ Download buttons remain on diaries and session dashboards, not on photo prompts.
 ## Automatic message cleanup
 
 Temporary bot text replies and confirmations disappear after about 30 seconds. Photo buttons remain until the photo is recorded or skipped, then their prompts disappear after 30 seconds. Completed team-name/target prompts are cleaned up too. Active menus, diary/session image cards, ZIP downloads, and users' photos and messages remain. Pending deletions are stored in PostgreSQL and resume after restarts; Telegram permission or connectivity limits can delay or prevent deletion. Cleanup tests use an isolated `cleanup_test` schema.
+
+## Random rolls
+
+`/roll 100` returns a random whole number from 0 through 100, inclusive. Supply any whole-number maximum from 0 to 999999999. Rolls identify the roller, do not change beer counts, and disappear after 30 seconds like other temporary bot replies.

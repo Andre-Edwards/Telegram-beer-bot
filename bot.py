@@ -18,6 +18,7 @@ from telegram.ext import Application, CommandHandler, MessageHandler, ContextTyp
 
 from diary_dashboard import diary_card, TABS
 import group_sessions
+import session_setup
 import logging
 from telegram.error import BadRequest
 
@@ -87,7 +88,7 @@ async def refresh_dashboard(chat_id, bot, create=False):
     total, people = row
     pinned, scale = cfg
     body = f"Monthly group diary: {total} recorded beers, {people} participants. Chart scale {scale}. Automatically updated."
-    keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("Open personal diary",url="https://t.me/Countbeerbot?start=dashboard")]])
+    keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("Open personal diary",url="https://t.me/Countbeerbot?start=dashboard")], [InlineKeyboardButton("New session · admin", callback_data="setup:new")]])
     from telegram.error import BadRequest
     if pinned:
         try:
@@ -111,7 +112,15 @@ async def refresh_dashboard(chat_id, bot, create=False):
             except BadRequest:
                 pass
 
+async def setup_callback(update, context):
+    if update.callback_query.data.startswith('setup:pin:'):
+        return await session_setup.retry_pin(update, context, db, is_admin)
+    await session_setup.callback(update, context, db, is_admin)
+
+
 async def session_command(update, context):
+    if not context.args:
+        return await session_setup.begin(update, context, db, is_admin)
     try:
         await group_sessions.command(update, context, db, is_admin)
     except BadRequest:
@@ -212,6 +221,9 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_chat.type == "private":
         await update.effective_message.reply_text("Your diary is right here in chat.", reply_markup=menu())
     await show_diary(update)
+    if update.effective_chat.type in ('group', 'supergroup'):
+        await update.effective_message.reply_text('Group sessions', reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton('New session · admin', callback_data='setup:new')]]))
 
 
 async def help_command(update, context):
@@ -299,6 +311,8 @@ async def beer(update, context):
 WORDS = {"a":1,"one":1,"two":2,"three":3,"four":4,"five":5,"six":6,"seven":7,"eight":8,"nine":9,"ten":10}
 
 async def natural(update, context):
+    if await session_setup.reply(update, context, db, is_admin):
+        return
     msg = update.effective_message
     if msg.text == "📊 My stats":
         return await stats(update, context)
@@ -447,11 +461,13 @@ def main():
     init_group()
     with db() as conn:
         group_sessions.init(conn)
+        session_setup.init(conn)
     app = Application.builder().token(os.environ["TELEGRAM_BOT_TOKEN"]).post_init(post_init).build()
     for name, handler in [("session",session_command),("start",start),("help",help_command),("beer",beer),("stats",stats),("undo",undo),("groupstats",groupstats),("remove",adminremove),("dashboard",dashboard),("setup",dashboard),("refresh",dashboard),("setscale",setscale)]:
         app.add_handler(CommandHandler(name,handler))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND,natural))
     app.add_handler(MessageHandler(filters.PHOTO,photo))
+    app.add_handler(CallbackQueryHandler(setup_callback, pattern=r"^setup:(?:new|pin:[0-9]+|[a-f0-9]{12}:[a-z0-9]+)$"))
     app.add_handler(CallbackQueryHandler(session_callback, pattern=r"^session:[0-9]+:(?:join[01]|start|end|confirm|refresh)$"))
     app.add_handler(CallbackQueryHandler(diary_callback, pattern=r"^diary:[0-9]+:(?:overview|history|trends|settings|log|undo|delete:[0-9]+)$"))
     if os.getenv("RENDER_EXTERNAL_URL"):

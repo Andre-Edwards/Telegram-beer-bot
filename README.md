@@ -31,8 +31,21 @@ Give the bot permission to pin messages, then create a session as a group admini
 - `/session race 10` — first participant recorded at 10.
 - `/session battle 30 Amber | Stout` — first team recorded at 30; team names are optional.
 
-Participants tap **Join** (or a team) before an admin taps **Start**. Team selection is locked after starting. Only joined participants' new diary entries in that group count; existing records and private-chat entries are excluded. One open session is allowed per group. The pinned amber card updates on entries, undo, and admin removal. `/session` reopens and repins the latest card if necessary.
+Participants tap **Join** (or a team) before an admin taps **Start**. Team selection is locked after starting. Only joined participants' new diary entries in that group count; existing records and private-chat entries are excluded. One open session is allowed per group. The pinned amber card updates on entries, undo, and admin removal. `/session` opens the setup flow; if a session is already open, it offers a Reopen & pin button.
 
 Reaching X displays a provisional result. An admin selects **Confirm result** and confirms ending the session. Admins can also end early or cancel a lobby. A result is based on entry order, not verified consumption time. Late corrections update the historical card and require fresh admin confirmation, without reopening counting. Session state survives restarts. Targets are records, not instructions to drink.
 
 For database integration tests, set `SESSION_TEST_DATABASE_URL` to an **isolated UTF-8 PostgreSQL test database** and run the test command above. The suite recreates its `session_test` schema; never point it at production.
+
+## Button-based setup
+
+Tap **New session · admin** on the group dashboard, a completed-session card, or the group welcome shown by `/start`. `/session` without arguments also opens the wizard.
+
+1. Choose Shared countdown, First to X, or Team battle.
+2. Choose a target preset, or tap Custom amount and reply to the bot's prompt.
+3. For Team battle, keep Amber / Stout or tap a name and reply with its replacement.
+4. Review the settings and tap Create & pin lobby.
+
+Back and Cancel are available throughout. Only the admin who opened a draft can edit it, and admin permissions are rechecked at each step. Drafts are scoped to the group and admin, survive bot restarts, and expire after one hour. Custom replies must answer the current prompt so normal chat and beer logging remain unaffected. Failed pinning offers a Retry pin button.
+
+The database test suite also recreates a `setup_test` schema in the isolated test database.

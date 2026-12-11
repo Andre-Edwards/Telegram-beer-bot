@@ -100,6 +100,8 @@ def keyboard(s):
         rows.append([button('Confirm result · admin' if s['winner'] else 'End session · admin', 'end')])
     elif not s['result_confirmed']:
         rows.append([button('Confirm corrected result · admin', 'end')])
+    if s['status'] == 'ended':
+        rows.append([Button('New session · admin', callback_data='setup:new')])
     rows.append([button('Refresh', 'refresh')])
     return InlineKeyboardMarkup(rows)
 

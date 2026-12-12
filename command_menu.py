@@ -13,6 +13,8 @@ COMMANDS = [
         BotCommand("groupstats","View group activity"),
         BotCommand("session","Create or reopen a group session"),
         BotCommand("exportphotos","Download this chat’s saved images"),
+        BotCommand("tip","Support CountBeer with Telegram Stars"),
+        BotCommand("paysupport","Payment help and Stars refunds"),
         BotCommand("help","How to use CountBeer")]
 
 async def register(bot):
@@ -22,9 +24,9 @@ async def register(bot):
             await bot.set_my_commands(COMMANDS,scope=scope,language_code=language)
     await bot.set_chat_menu_button(menu_button=MenuButtonCommands())
     commands=await bot.get_my_commands(scope=BotCommandScopeAllGroupChats())
-    if not any(command.command=='roll' for command in commands):
-        raise RuntimeError('Telegram did not retain the roll command')
-    logging.getLogger(__name__).warning('Telegram command menus updated; /roll verified')
+    if not {'roll', 'tip', 'paysupport'} <= {command.command for command in commands}:
+        raise RuntimeError('Telegram did not retain the expected commands')
+    logging.getLogger(__name__).warning('Telegram command menus updated; /roll, /tip and /paysupport verified')
 
 
 async def refresh_for_chat(update, context):

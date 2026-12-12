@@ -85,3 +85,13 @@ Temporary bot text replies and confirmations disappear after about 10 seconds. P
 ## Open First-to-X sessions
 
 Shared countdown and First to X include everyone in the group automatically. An admin can start an empty lobby without a Join step. Anyone who records beers (including a tagged recipient) appears in the standings; only entries recorded while the session is active count. Only team battle requires joining a team.
+
+### Telegram Stars tips
+
+`/tip` or **🍺 Support the bot** opens private tipping with 25, 50, 100, 250 Stars or a custom whole amount (1–2500). Tips are optional and never modify beer counts or unlock features. Group entry points link into the bot's private chat. Use `/start` to refresh an existing command menu.
+
+Invoices use `XTR` and no payment-provider token. Checkout checks the payer, currency, amount, invoice age (24 hours), and previous payment. Charge IDs are persisted before webhook acknowledgement and deduplicated. `/paysupport` lists your latest unrefunded tips and provides self-service Stars refunds; only the original payer can request them. Invoices and interactive support menus remain visible; thank-you messages follow the 10-second cleanup setting.
+
+**Owner payouts:** Open the bot's Stars balance as its owner (via @BotFather / your Telegram client's bot management), choose withdrawal through Fragment, complete any eligibility/identity verification, and connect your own TON wallet. Earned Stars generally become available after 21 days; the current interface requires at least 1,000 Stars. Fragment determines availability and withdrawal requirements. Rewards go to a TON wallet, not directly to a Cambodian bank or automatically as USDT. No wallet seed phrase, private key, or custody belongs in this bot. Verify Fragment access before relying on payouts. See https://core.telegram.org/api/stars and https://telegram.org/tos/bot-developers .
+
+The automated tests use only mocked Telegram payment calls; no real Stars are charged or refunded. The isolated test database additionally recreates the `tips_test` schema.

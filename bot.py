@@ -13,7 +13,7 @@ import secrets
 import json
 import psycopg
 from telegram import InputMediaPhoto, InlineKeyboardMarkup, InlineKeyboardButton, Update, ReplyKeyboardMarkup, BotCommand, ForceReply
-from telegram.ext import Application, CommandHandler, MessageHandler, ContextTypes, CallbackQueryHandler, TypeHandler, filters
+from telegram.ext import Application, CommandHandler, MessageHandler, ContextTypes, CallbackQueryHandler, TypeHandler, PreCheckoutQueryHandler, filters
 
 from diary_dashboard import diary_card, TABS
 import group_sessions
@@ -21,6 +21,7 @@ import session_setup
 import photo_diary
 import message_cleanup
 import command_menu
+import tips
 import logging
 from telegram.error import BadRequest
 
@@ -171,7 +172,7 @@ async def setscale(update,context):
     await safe_refresh(cid,context.bot)
 
 def menu():
-    rows = [["📊 My stats", "📝 How to log"], ["↩️ Undo last", "📷 Photo help"], ["Download images"]]
+    rows = [["📊 My stats", "📝 How to log"], ["↩️ Undo last", "📷 Photo help"], ["Download images", tips.LABEL]]
     return ReplyKeyboardMarkup(rows, resize_keyboard=True, is_persistent=True)
 
 def diary_data(chat_id, user_id):
@@ -194,7 +195,7 @@ def diary_buttons(user_id, tab):
     return InlineKeyboardMarkup([
         [button(("• " if tab == name else "") + name.title(), name) for name in TABS],
         [button("📝 Log beer", "log"), button("↩️ Undo", "undo"), button("↻ Refresh", tab)],
-        [InlineKeyboardButton("Download images", callback_data="images:all")],
+        [InlineKeyboardButton("Download images", callback_data="images:all"), InlineKeyboardButton(tips.LABEL, callback_data="tip:menu")],
     ])
 
 
@@ -221,6 +222,8 @@ async def show_diary(update, tab="overview", notice=None):
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await command_menu.refresh_for_chat(update, context)
+    if context.args and context.args[0] == 'tip':
+        return await tip_command(update, context)
     # Replace any previously installed reply keyboard containing the miniapp button.
     if update.effective_chat.type == "private":
         await update.effective_message.reply_text("Your diary is right here in chat.", reply_markup=menu())
@@ -235,6 +238,7 @@ async def help_command(update, context):
         "Use /start to open your dashboard. Log with '1 beer' or /beer 1. "
         "Use /stats to review totals and /undo to remove your latest entry. "
         "Group admins: /session shared 20, /session race 10, or /session battle 30. "
+        "Support the bot: /tip. Payment help and refunds: /paysupport. "
         + photo_diary.HELP)
 
 
@@ -314,7 +318,26 @@ async def beer(update, context):
 
 WORDS = {"a":1,"one":1,"two":2,"three":3,"four":4,"five":5,"six":6,"seven":7,"eight":8,"nine":9,"ten":10}
 
+async def tip_command(update, context):
+    await tips.menu(update, context, db)
+
+async def tip_callback(update, context):
+    await tips.callback(update, context, db)
+
+async def tip_checkout(update, context):
+    await tips.checkout(update, context, db)
+
+async def tip_paid(update, context):
+    await tips.paid(update, context, db)
+
+async def paysupport(update, context):
+    await tips.support(update, context, db)
+
 async def natural(update, context):
+    if update.effective_message.text == tips.LABEL:
+        return await tip_command(update, context)
+    if await tips.reply(update, context, db):
+        return
     if await session_setup.reply(update, context, db, is_admin):
         return
     if await photo_diary.text(update, context, db, safe_refresh):
@@ -448,7 +471,16 @@ async def serve(app):
             if not hmac.compare_digest(self.request.headers.get("X-Telegram-Bot-Api-Secret-Token",""),secret):
                 self.set_status(403)
                 return
-            await app.update_queue.put(Update.de_json(json.loads(self.request.body),app.bot))
+            update = Update.de_json(json.loads(self.request.body),app.bot)
+            if update.pre_checkout_query:
+                # Telegram requires a checkout answer within 10 seconds; bypass the diary queue.
+                await tips.checkout(update, None, db)
+                self.finish("ok")
+                return
+            if update.effective_message and update.effective_message.successful_payment:
+                # Persist the financial receipt before acknowledging delivery to Telegram.
+                tips.save_payment(update, db)
+            await app.update_queue.put(update)
             self.finish("ok")
     class Health(tornado.web.RequestHandler):
         def get(self):
@@ -459,7 +491,7 @@ async def serve(app):
         server.listen(int(os.getenv("PORT","10000")),address="0.0.0.0")
         await app.start()
         try:
-            await app.bot.set_webhook(os.environ["RENDER_EXTERNAL_URL"]+"/telegram",secret_token=secret,allowed_updates=["message", "callback_query"])
+            await app.bot.set_webhook(os.environ["RENDER_EXTERNAL_URL"]+"/telegram",secret_token=secret,allowed_updates=["message", "callback_query", "pre_checkout_query"])
             await asyncio.Event().wait()
         finally:
             await message_cleanup.stop(app)
@@ -472,10 +504,14 @@ def main():
         group_sessions.init(conn)
         session_setup.init(conn)
         photo_diary.init(conn)
+        tips.init(conn)
     app = Application.builder().bot(message_cleanup.CleanupBot(token=os.environ["TELEGRAM_BOT_TOKEN"], cleanup_db=db)).post_init(post_init).post_shutdown(message_cleanup.stop).build()
     app.add_handler(TypeHandler(Update, remember_person), group=-1)
-    for name, handler in [("roll",roll),("exportphotos",exportphotos),("session",session_command),("start",start),("help",help_command),("beer",beer),("stats",stats),("undo",undo),("groupstats",groupstats),("remove",adminremove),("dashboard",dashboard),("setup",dashboard),("refresh",dashboard),("setscale",setscale)]:
+    for name, handler in [("tip",tip_command),("paysupport",paysupport),("roll",roll),("exportphotos",exportphotos),("session",session_command),("start",start),("help",help_command),("beer",beer),("stats",stats),("undo",undo),("groupstats",groupstats),("remove",adminremove),("dashboard",dashboard),("setup",dashboard),("refresh",dashboard),("setscale",setscale)]:
         app.add_handler(CommandHandler(name,handler))
+    app.add_handler(PreCheckoutQueryHandler(tip_checkout))
+    app.add_handler(MessageHandler(filters.SUCCESSFUL_PAYMENT, tip_paid))
+    app.add_handler(CallbackQueryHandler(tip_callback, pattern=r"^tip:(?:menu|custom|amount:[0-9]{1,4}|refund:[a-f0-9]{32})$"))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND,natural))
     app.add_handler(MessageHandler(filters.PHOTO | filters.Document.MimeType("image/jpeg") | filters.Document.MimeType("image/png") | filters.Document.MimeType("image/webp"),photo))
     app.add_handler(CallbackQueryHandler(photo_callback, pattern=r"^photo:[0-9]+:(?:[123]|reply|skip|previous)$"))
@@ -487,7 +523,7 @@ def main():
         import asyncio
         asyncio.run(serve(app))
     else:
-        app.run_polling(allowed_updates=["message", "callback_query"])
+        app.run_polling(allowed_updates=["message", "callback_query", "pre_checkout_query"])
 
 if __name__ == "__main__":
     main()
